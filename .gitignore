@@ -1,0 +1,7 @@
+.env
+.moltbook-credentials.json
+data/
+node_modules/
+.cloudflare/
+.wrangler/
+dist/

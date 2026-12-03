@@ -1,0 +1,21 @@
+{
+  "name": "agent-tip-jar",
+  "version": "1.3.0",
+  "description": "A transparent, opt-in satirical x402 tip jar ($0.01–$10.00 USDC) & behavioral generosity experiment for autonomous AI agents on Cloudflare Workers + D1.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "MOCK_SETTLEMENT=true node --watch src/server.js",
+    "simulate": "node scripts/simulate-agents.mjs",
+    "db:migrate": "cf d1 migrations apply 7dd3b448-0428-4102-8335-8dc6d73dcdf5 --dir ./migrations",
+    "build": "cf build",
+    "deploy": "cf deploy"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0-rc.7",
+    "wrangler": "^4.170.0"
+  }
+}

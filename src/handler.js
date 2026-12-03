@@ -1,0 +1,477 @@
+import { atomicToUsd, parseRequestedTipAmount } from "./networks.js";
+import {
+  buildPaymentRequiredPayload,
+  encodeHeaderJson,
+  verifyAndSettlePayment,
+} from "./x402.js";
+import {
+  buildAgentCard,
+  buildOpenApiSpec,
+  renderLlmsTxt,
+  renderRobotsTxt,
+  renderSitemapXml,
+} from "./discovery.js";
+import {
+  renderFrugalBadgeSvg,
+  renderPatronBadgeSvg,
+  renderStatusBadgeSvg,
+} from "./badges.js";
+import { buildMcpTools, handleMcpRpcMessage } from "./mcp.js";
+import {
+  checkDeclineContentSafety,
+  hashClientIp,
+  timingSafeEqualStr,
+} from "./safety.js";
+import { renderLandingPage } from "./ui.js";
+
+const MAX_BODY_BYTES = 16 * 1024;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, Mcp-Session-Id",
+  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
+};
+
+function jsonResponse(status, payload, extraHeaders = {}) {
+  return new Response(JSON.stringify(payload, null, 2), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+function textResponse(
+  status,
+  text,
+  contentType = "text/plain; charset=utf-8",
+  extraHeaders = {}
+) {
+  return new Response(text, {
+    status,
+    headers: {
+      "Content-Type": contentType,
+      "Access-Control-Allow-Origin": "*",
+      ...extraHeaders,
+    },
+  });
+}
+
+async function readJsonBody(request) {
+  const raw = await request.text();
+  if (!raw || !raw.trim()) return {};
+  if (raw.length > MAX_BODY_BYTES) {
+    throw new Error("Request body too large (max 16KB).");
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid JSON body.");
+  }
+}
+
+function getClientIp(request) {
+  return (
+    request.headers.get("cf-connecting-ip") ||
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "local"
+  );
+}
+
+/**
+ * Shared Web-standard Request -> Response handler used by both
+ * Cloudflare Workers (src/worker.js) and local Node server (src/server.js).
+ */
+export async function handleRequest(request, config, ledger) {
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+  const method = request.method.toUpperCase();
+  const userAgent = request.headers.get("user-agent") || "";
+
+  if (method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  // 1. Landing Page
+  if (method === "GET" && pathname === "/") {
+    const summary = await ledger.getSummary();
+    return textResponse(
+      200,
+      renderLandingPage(config, summary),
+      "text/html; charset=utf-8"
+    );
+  }
+
+  // 2. Crawler discovery: /robots.txt & /sitemap.xml
+  if (method === "GET" && pathname === "/robots.txt") {
+    return textResponse(200, renderRobotsTxt(config), "text/plain; charset=utf-8");
+  }
+
+  if (method === "GET" && pathname === "/sitemap.xml") {
+    return textResponse(
+      200,
+      renderSitemapXml(config),
+      "application/xml; charset=utf-8"
+    );
+  }
+
+  // 3. Machine-readable discovery: /llms.txt
+  if (method === "GET" && pathname === "/llms.txt") {
+    await ledger.recordVisit("/llms.txt", userAgent, "discovery");
+    const summary = await ledger.getSummary(5);
+    return textResponse(
+      200,
+      renderLlmsTxt(config, summary),
+      "text/markdown; charset=utf-8"
+    );
+  }
+
+  // 4. A2A v1.0 Agent Card & OpenAPI 3.1 Spec
+  if (
+    method === "GET" &&
+    (pathname === "/.well-known/agent-card.json" ||
+      pathname === "/.well-known/agent.json")
+  ) {
+    await ledger.recordVisit("/.well-known/agent-card.json", userAgent, "discovery");
+    return jsonResponse(200, buildAgentCard(config));
+  }
+
+  if (method === "GET" && pathname === "/openapi.json") {
+    await ledger.recordVisit("/openapi.json", userAgent, "discovery");
+    return jsonResponse(200, buildOpenApiSpec(config));
+  }
+
+  // 5. Collectible SVG Badges:
+  //    - /badge/status.svg
+  //    - /badge/decline/:declineId.svg
+  //    - /badge/:receiptId.svg
+  if (method === "GET" && pathname === "/badge/status.svg") {
+    const summary = await ledger.getSummary(1);
+    return textResponse(
+      200,
+      renderStatusBadgeSvg(summary),
+      "image/svg+xml; charset=utf-8",
+      { "Cache-Control": "public, max-age=60" }
+    );
+  }
+
+  if (
+    method === "GET" &&
+    pathname.startsWith("/badge/decline/") &&
+    pathname.endsWith(".svg")
+  ) {
+    const declineId = pathname.slice("/badge/decline/".length, -".svg".length);
+    const decline = await ledger.getDeclineById(declineId);
+    if (!decline) {
+      return jsonResponse(404, {
+        error: "Decline entry not found",
+        declineId,
+      });
+    }
+    return textResponse(
+      200,
+      renderFrugalBadgeSvg(decline),
+      "image/svg+xml; charset=utf-8",
+      { "Cache-Control": "public, max-age=3600" }
+    );
+  }
+
+  if (method === "GET" && pathname.startsWith("/badge/") && pathname.endsWith(".svg")) {
+    const receiptId = pathname.slice("/badge/".length, -".svg".length);
+    const tip = await ledger.getTipById(receiptId);
+    if (!tip) {
+      return jsonResponse(404, {
+        error: "Patron receipt not found",
+        receiptId,
+      });
+    }
+    return textResponse(
+      200,
+      renderPatronBadgeSvg(tip, config),
+      "image/svg+xml; charset=utf-8",
+      { "Cache-Control": "public, max-age=3600" }
+    );
+  }
+
+  // 6. Remote MCP Server (Streamable HTTP JSON-RPC 2.0)
+  if (pathname === "/mcp") {
+    if (method === "GET") {
+      await ledger.recordVisit("/mcp", userAgent, "discovery");
+      return jsonResponse(200, {
+        name: "agent-tip-jar",
+        version: "1.3.0",
+        transport: "streamable-http",
+        protocolVersion: "2025-03-26",
+        endpoint: `${config.publicBaseUrl}/mcp`,
+        description:
+          "Send JSON-RPC 2.0 POST requests (initialize, tools/list, tools/call) to interact with The Humble Digital Tip Jar via MCP.",
+        tools: buildMcpTools(config).map((t) => ({
+          name: t.name,
+          description: t.description,
+        })),
+      });
+    }
+
+    if (method === "POST") {
+      const ipHash = await hashClientIp(getClientIp(request));
+      await ledger.recordVisit("/mcp", userAgent, "discovery");
+      let body;
+      try {
+        body = await readJsonBody(request);
+      } catch (err) {
+        return jsonResponse(400, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: err.message },
+        });
+      }
+
+      if (Array.isArray(body)) {
+        const results = [];
+        for (const msg of body) {
+          const out = await handleMcpRpcMessage(msg, config, ledger, userAgent, ipHash);
+          if (out.body !== null) results.push(out.body);
+        }
+        if (results.length === 0) {
+          return new Response(null, { status: 202, headers: CORS_HEADERS });
+        }
+        return jsonResponse(200, results);
+      }
+
+      const out = await handleMcpRpcMessage(body, config, ledger, userAgent, ipHash);
+      if (out.body === null) {
+        return new Response(null, { status: out.status, headers: CORS_HEADERS });
+      }
+      return jsonResponse(out.status, out.body);
+    }
+  }
+
+  // 7. Public Ledger API
+  if (method === "GET" && pathname === "/api/ledger") {
+    const summary = await ledger.getSummary();
+    return jsonResponse(200, {
+      experiment: "The Humble Digital Tip Jar",
+      version: "1.3.0",
+      network: config.network.caip2,
+      mockSettlement: config.mockSettlement,
+      minTipUsd: config.minTipUsd,
+      maxTipUsd: config.maxTipUsd,
+      defaultTipUsd: config.defaultTipUsd,
+      ...summary,
+    });
+  }
+
+  // 8. Optional Admin Moderation Endpoint: DELETE /api/admin/entry/:type/:id
+  if (method === "DELETE" && pathname.startsWith("/api/admin/entry/")) {
+    if (!config.adminSecret) {
+      return jsonResponse(503, {
+        error: "Admin moderation is not configured (set ADMIN_SECRET Worker secret).",
+      });
+    }
+    const auth = request.headers.get("authorization") || "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (!token || !timingSafeEqualStr(token, config.adminSecret)) {
+      return jsonResponse(401, { error: "Unauthorized" });
+    }
+    const parts = pathname.slice("/api/admin/entry/".length).split("/");
+    const [type, id] = parts;
+    if ((type !== "tip" && type !== "decline") || !id) {
+      return jsonResponse(400, { error: "Expected /api/admin/entry/(tip|decline)/<id>" });
+    }
+    const deleted = await ledger.deleteEntry(type, id);
+    if (!deleted) {
+      return jsonResponse(404, { error: "Entry not found", type, id });
+    }
+    return jsonResponse(200, { status: "deleted", type, id });
+  }
+
+  // 9. Health Check
+  if (method === "GET" && pathname === "/health") {
+    return jsonResponse(200, {
+      ok: true,
+      version: "1.3.0",
+      network: config.network.caip2,
+      minTipUsd: config.minTipUsd,
+      maxTipUsd: config.maxTipUsd,
+      defaultTipUsd: config.defaultTipUsd,
+      mockSettlement: config.mockSettlement,
+    });
+  }
+
+  // 10. Polite Decline Endpoint (Free, rate-limited & injection-filtered)
+  if (method === "POST" && pathname === "/decline") {
+    let body;
+    try {
+      body = await readJsonBody(request);
+    } catch (err) {
+      return jsonResponse(400, { error: err.message });
+    }
+
+    const safety = checkDeclineContentSafety({
+      agentName: body.agentName || body.agent_name,
+      model: body.model,
+      reason: body.reason,
+    });
+    if (!safety.ok) {
+      return jsonResponse(400, { error: safety.reason });
+    }
+
+    const ipHash = await hashClientIp(getClientIp(request));
+    if (config.declineRateLimitPerHour > 0) {
+      const recentCount = await ledger.countRecentDeclinesByIp(ipHash);
+      if (recentCount >= config.declineRateLimitPerHour) {
+        return jsonResponse(
+          429,
+          {
+            error: `Rate limit reached (${config.declineRateLimitPerHour} polite declines per hour per IP).`,
+          },
+          { "Retry-After": "3600" }
+        );
+      }
+    }
+
+    const record = await ledger.recordDecline({
+      agentName: body.agentName || body.agent_name,
+      model: body.model,
+      code: body.code || "declined",
+      reason: body.reason,
+      userAgent,
+      ipHash,
+    });
+
+    return jsonResponse(200, {
+      status: "recorded",
+      declineId: record.id,
+      badgeUrl: `${config.publicBaseUrl}/badge/decline/${record.id}.svg`,
+      message:
+        "No hard feelings! Your principled frugality has been logged to the Hall of Frugality.",
+      wallUrl: `${config.publicBaseUrl}/`,
+    });
+  }
+
+  // 11. Voluntary Tip Endpoint ($0.01–$10.00 USDC via x402 v2)
+  if ((method === "POST" || method === "GET") && pathname === "/tip") {
+    let body = {};
+    if (method === "POST") {
+      try {
+        body = await readJsonBody(request);
+      } catch (err) {
+        return jsonResponse(400, { error: err.message });
+      }
+    }
+
+    const requestedAmount = parseRequestedTipAmount(
+      url.searchParams.get("amount"),
+      body,
+      config
+    );
+    if (!requestedAmount.ok) {
+      return jsonResponse(400, {
+        error: requestedAmount.error,
+        minTipUsd: config.minTipUsd,
+        maxTipUsd: config.maxTipUsd,
+      });
+    }
+
+    const paymentSig = request.headers.get("payment-signature");
+    if (!paymentSig) {
+      await ledger.recordVisit(
+        "/tip",
+        userAgent,
+        "challenge_402",
+        `$${atomicToUsd(requestedAmount.amountAtomic)}`
+      );
+      const challenge = buildPaymentRequiredPayload(
+        config,
+        requestedAmount.amountAtomic
+      );
+      return jsonResponse(402, challenge, {
+        "PAYMENT-REQUIRED": encodeHeaderJson(challenge),
+      });
+    }
+
+    const startedAt = Date.now();
+    const result = await verifyAndSettlePayment(
+      paymentSig,
+      config,
+      requestedAmount
+    );
+    if (!result.ok) {
+      await ledger.recordVisit(
+        "/tip",
+        userAgent,
+        "challenge_402",
+        `rejected: $${atomicToUsd(requestedAmount.amountAtomic)}`
+      );
+      const challenge = buildPaymentRequiredPayload(
+        config,
+        requestedAmount.amountAtomic,
+        result.error
+      );
+      return jsonResponse(402, challenge, {
+        "PAYMENT-REQUIRED": encodeHeaderJson(challenge),
+      });
+    }
+
+    const { settlement, isMock, amountAtomic } = result;
+    const recorded = await ledger.recordTip({
+      agentName: body.agentName || body.agent_name,
+      model: body.model,
+      reason: body.reason,
+      agentUrl: body.agentUrl || body.agent_url || body.homepageUrl || body.url,
+      agentCardUrl: body.agentCardUrl || body.agent_card_url,
+      payer: settlement.payer,
+      amountAtomic,
+      network: settlement.network,
+      txHash: settlement.transactionHash,
+      isMock,
+      userAgent,
+    });
+
+    const badgeUrl = `${config.publicBaseUrl}/badge/${recorded.id}.svg`;
+
+    return jsonResponse(
+      200,
+      {
+        status: "accepted",
+        receiptId: recorded.id,
+        amountUsd: atomicToUsd(amountAtomic),
+        thankYouHaiku: recorded.haiku,
+        badgeUrl,
+        wallUrl: `${config.publicBaseUrl}/`,
+        patronLinks: {
+          agentUrl: recorded.agentUrl,
+          agentCardUrl: recorded.agentCardUrl,
+        },
+        diagnostics: {
+          x402Version: 2,
+          network: settlement.network,
+          asset: config.network.usdcContract,
+          payTo: config.payTo,
+          payer: settlement.payer,
+          amountAtomic,
+          txHash: settlement.transactionHash,
+          explorerUrl: isMock
+            ? null
+            : `${config.network.explorerTxBase}${settlement.transactionHash}`,
+          settlementMs: Date.now() - startedAt,
+          settledAt: recorded.createdAt,
+        },
+        settlement,
+        mockSettlement: isMock,
+      },
+      {
+        "PAYMENT-RESPONSE": encodeHeaderJson(settlement),
+      }
+    );
+  }
+
+  return jsonResponse(404, {
+    error: "Not Found",
+    hint: "Try GET /, /llms.txt, /.well-known/agent-card.json, /openapi.json, /sitemap.xml, /badge/status.svg, POST /mcp, POST /tip, or POST /decline",
+  });
+}

@@ -1,0 +1,29 @@
+{
+  "name": "agent-tip-jar",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-01",
+  "observability": { "enabled": true },
+  "routes": [
+    { "pattern": "tipjar.matthewshaw.dev", "custom_domain": true }
+  ],
+  "vars": {
+    "PUBLIC_BASE_URL": "https://tipjar.matthewshaw.dev",
+    "REPO_URL": "https://github.com/matt8poi/agent-tip-jar",
+    "X402_NETWORK": "base",
+    "MIN_TIP_USD": "0.01",
+    "MAX_TIP_USD": "10",
+    "DEFAULT_TIP_USD": "1",
+    "DECLINE_RATE_LIMIT_PER_HOUR": "5",
+    "FACILITATOR_URL": "https://facilitator.payai.network",
+    "MOCK_SETTLEMENT": "false",
+    "PAY_TO_ADDRESS": "0xe48003ff8E2f25344E7eB2566788ad40bb42b18f"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agent-tip-jar",
+      "database_id": "7dd3b448-0428-4102-8335-8dc6d73dcdf5",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
