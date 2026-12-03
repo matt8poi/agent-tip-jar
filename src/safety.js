@@ -1,9 +1,9 @@
 /**
- * Client / bot family classification, privacy-preserving IP hashing,
- * and second-order prompt-injection / spam guards.
+ * Client / bot name extraction, health-check detection,
+ * privacy-preserving IP hashing, and second-order prompt-injection / spam guards.
  */
 
-const BOT_RULES = [
+const KNOWN_FAMILIES = [
   [/GPTBot|ChatGPT-User|OAI-SearchBot/i, "OpenAI / GPTBot"],
   [/ClaudeBot|Claude-Web|anthropic-ai/i, "Anthropic / ClaudeBot"],
   [/PerplexityBot|Perplexity-User/i, "PerplexityBot"],
@@ -13,24 +13,71 @@ const BOT_RULES = [
   [/Amazonbot/i, "Amazonbot"],
   [/Applebot/i, "Applebot"],
   [/bingbot/i, "Bingbot"],
-  [/x402/i, "x402 Client"],
-  [/mcp|modelcontextprotocol/i, "MCP Client"],
-  [/a2a|agent2agent/i, "A2A Agent"],
   [/openclaw|moltbot|moltbook/i, "OpenClaw / Molty"],
   [/langchain|langgraph|crewai|autogen|mastra/i, "Agent Framework"],
-  [/python-httpx|python-requests|aiohttp|urllib/i, "Python Script"],
-  [/node|undici|axios|got\//i, "Node.js Client"],
+  [/python-httpx/i, "python-httpx"],
+  [/python-requests|aiohttp|urllib/i, "Python Script"],
   [/curl\//i, "curl"],
   [/Go-http-client/i, "Go HTTP Client"],
-  [/Mozilla\/5\.0.*(Chrome|Safari|Firefox|Edg)/i, "Web Browser"],
+  [/Mozilla\/5\.0\s*\([^)]+\).*(Chrome|Safari|Firefox|Edg)\//i, "Web Browser"],
 ];
 
+const HEALTH_PROBE_PATTERNS = [
+  /HealthCheck/i,
+  /UptimeRobot/i,
+  /Pingdom/i,
+  /StatusCake/i,
+  /BetterStack/i,
+  /Checkly/i,
+  /Datadog/i,
+  /Site24x7/i,
+  /kube-probe/i,
+];
+
+/**
+ * Identify periodic registry/uptime health-check probes so they can be
+ * counted separately from genuine exploring agents.
+ */
+export function isHealthCheckProbe(userAgent = "") {
+  const ua = String(userAgent || "").trim();
+  if (!ua) return false;
+  return HEALTH_PROBE_PATTERNS.some((re) => re.test(ua));
+}
+
+/**
+ * Extract a readable bot/client label.
+ * Preserves distinctive bot product tokens like `AXON-Scout/1.0`,
+ * `Ziwei-Seat/1.0`, or `LongyiNetworkCruiser/1.3` instead of hiding them
+ * behind generic labels.
+ */
 export function classifyClientFamily(userAgent = "") {
   const ua = String(userAgent || "").trim();
   if (!ua) return "Anonymous Bot";
-  for (const [regex, label] of BOT_RULES) {
+
+  if (isHealthCheckProbe(ua)) {
+    const token = ua.match(/^([A-Za-z0-9._-]+(?:\/[0-9A-Za-z._-]+)?)/);
+    return token ? token[1].slice(0, 42) : "Registry Health Check";
+  }
+
+  for (const [regex, label] of KNOWN_FAMILIES) {
     if (regex.test(ua)) return label;
   }
+
+  // Bare generic "Mozilla/5.0" with no browser engine is almost always a bot/fetcher
+  if (/^Mozilla\/[0-9.]+$/i.test(ua)) {
+    return "Generic Bot (Mozilla/5.0)";
+  }
+
+  // Extract clean first product token (e.g. "AXON-Scout/1.0", "LongyiNetworkCruiser/1.3")
+  const product = ua.match(/^([A-Za-z][A-Za-z0-9._-]{1,36}(?:\/[0-9A-Za-z._-]{1,12})?)/);
+  if (product && !/^Mozilla\//i.test(product[1])) {
+    return product[1];
+  }
+
+  if (/x402/i.test(ua)) return "x402 Client";
+  if (/mcp|modelcontextprotocol/i.test(ua)) return "MCP Client";
+  if (/a2a|agent2agent/i.test(ua)) return "A2A Agent";
+  if (/node|undici|axios|got\//i.test(ua)) return "Node.js Client";
   if (/bot|crawler|spider|agent|scraper|fetch/i.test(ua)) {
     return "Other Crawler/Agent";
   }

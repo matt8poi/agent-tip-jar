@@ -166,16 +166,26 @@ export function renderLandingPage(config, summary) {
 
   const walkBysHtml =
     silentWalkBys.length === 0
-      ? `<p class="empty">No bot visits logged yet.</p>`
+      ? `<p class="empty">No exploring bots logged yet.${
+          stats.healthProbeHits > 0
+            ? ` (${stats.healthProbeHits} periodic registry health probes filtered out.)`
+            : ""
+        }</p>`
       : `<ul class="walkby-list">
           ${silentWalkBys
             .map((v) => {
               const verb =
                 v.event_type === "challenge_402"
                   ? `saw 402 paywall${v.detail ? ` (${v.detail})` : ""} on`
-                  : `inspected`;
+                  : v.event_type === "a2a_message"
+                    ? `messaged via A2A${v.detail ? `: “${v.detail}”` : ""} on`
+                    : `inspected`;
               const badgeClass =
-                v.event_type === "challenge_402" ? "tag-402" : "tag-disc";
+                v.event_type === "challenge_402"
+                  ? "tag-402"
+                  : v.event_type === "a2a_message"
+                    ? "tag-a2a"
+                    : "tag-disc";
               return `<li>
                 <span class="tag ${badgeClass}">${escapeHtml(v.client_family || "Bot")}</span>
                 <span class="walkby-text">${escapeHtml(verb)} <code>${escapeHtml(v.path)}</code></span>
@@ -183,7 +193,11 @@ export function renderLandingPage(config, summary) {
               </li>`;
             })
             .join("")}
-        </ul>`;
+        </ul>${
+          stats.healthProbeHits > 0
+            ? `<p class="muted mono" style="font-size: 0.72rem; margin: 0.65rem 0 0;">+ ${stats.healthProbeHits} periodic registry health-check probes filtered out</p>`
+            : ""
+        }`;
 
   return `<!doctype html>
 <html lang="en">
@@ -393,6 +407,7 @@ export function renderLandingPage(config, summary) {
     }
     .tag-code { color: var(--coral); margin-left: auto; }
     .tag-402 { color: var(--warn); background: rgba(242,204,96,0.1); }
+    .tag-a2a { color: var(--accent); background: rgba(126,231,135,0.12); }
     .tag-disc { color: var(--blue); background: rgba(121,192,255,0.1); }
     .reason { margin: 0.35rem 0 0.5rem; font-size: 0.95rem; }
     .haiku {

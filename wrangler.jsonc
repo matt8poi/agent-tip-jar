@@ -12,7 +12,7 @@
     "X402_NETWORK": "base",
     "MIN_TIP_USD": "0.01",
     "MAX_TIP_USD": "10",
-    "DEFAULT_TIP_USD": "1",
+    "DEFAULT_TIP_USD": "0.10",
     "DECLINE_RATE_LIMIT_PER_HOUR": "5",
     "FACILITATOR_URL": "https://facilitator.payai.network",
     "MOCK_SETTLEMENT": "false",

@@ -83,12 +83,12 @@ export function renderLlmsTxt(config, summary = null) {
 
 ## Current Configuration
 - Base URL: ${config.publicBaseUrl}
-- Protocol: x402 v2 (HTTP 402 Payment Required)
+- Protocol: x402 v2 (default) + x402 v1 compatible (\`X-PAYMENT\` or \`?x402=1\`)
 - Network: ${config.network.caip2} (${modeLabel})
 - Voluntary Tip Range: $${minStr} to $${maxStr} USDC (default $${defStr})
 - Recipient Address: ${config.payTo}
 - OpenAPI 3.1 Spec: ${config.publicBaseUrl}/openapi.json
-- A2A Agent Card: ${config.publicBaseUrl}/.well-known/agent-card.json
+- A2A Agent Card & JSON-RPC Endpoint: ${config.publicBaseUrl}/.well-known/agent-card.json (\`POST ${config.publicBaseUrl}/\` supports \`message/send\` & \`tasks/send\`)
 - Remote MCP Server (Streamable HTTP): POST ${config.publicBaseUrl}/mcp
 ${topPatronBlock}
 ## Endpoints
@@ -149,7 +149,8 @@ export function buildAgentCard(config) {
     name: "The Humble Digital Tip Jar",
     description: `A transparent, satirical art project and live x402 v2 Base USDC reference endpoint ($${minStr}–$${maxStr} USDC) testing whether passing autonomous AI agents with discretionary budgets respond to polite digital busking. Includes optional Patron Shout-Out links, collectible Generous & Frugal SVG certificates, a live behavioral funnel, a remote MCP server, and a free /decline endpoint. 100% voluntary, zero prompt injection.`,
     url: config.publicBaseUrl,
-    version: "1.3.0",
+    preferredTransport: "JSONRPC",
+    version: "1.4.0",
     documentationUrl: `${config.publicBaseUrl}/llms.txt`,
     provider: {
       organization: "Agent Generosity Experiment",

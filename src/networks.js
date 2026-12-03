@@ -2,6 +2,7 @@ export const NETWORK_PRESETS = {
   "base-sepolia": {
     name: "Base Sepolia (Testnet)",
     caip2: "eip155:84532",
+    v1Network: "base-sepolia",
     usdcContract: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     usdcName: "USDC",
     usdcVersion: "2",
@@ -11,6 +12,7 @@ export const NETWORK_PRESETS = {
   base: {
     name: "Base (Mainnet)",
     caip2: "eip155:8453",
+    v1Network: "base",
     usdcContract: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
     usdcName: "USD Coin",
     usdcVersion: "2",
@@ -25,7 +27,7 @@ export function resolveRuntimeConfig(env = {}, fallbackBaseUrl = "http://localho
 
   const minTipUsd = Number(env.MIN_TIP_USD ?? 0.01);
   const maxTipUsd = Number(env.MAX_TIP_USD ?? 10);
-  const defaultTipUsd = Number(env.DEFAULT_TIP_USD ?? 1);
+  const defaultTipUsd = Number(env.DEFAULT_TIP_USD ?? 0.1);
 
   const minTipAtomic = usdToAtomic(minTipUsd);
   const maxTipAtomic = usdToAtomic(maxTipUsd);
@@ -70,8 +72,7 @@ export function formatUsd(usd) {
 
 /**
  * Parse and validate a requested tip amount from query params or JSON body.
- * Accepts numbers or strings like "5", "$0.05", "2.50".
- * Returns { ok, explicit, amountUsd, amountAtomic, error }.
+ * Accepts numbers or strings like "5", "$0.05", "0.10".
  */
 export function parseRequestedTipAmount(queryAmount, body = {}, config) {
   const raw =
@@ -98,7 +99,6 @@ export function parseRequestedTipAmount(queryAmount, body = {}, config) {
     };
   }
 
-  // Round to nearest cent
   const roundedCents = Math.round(parsed * 100) / 100;
   if (roundedCents < config.minTipUsd || roundedCents > config.maxTipUsd) {
     return {

@@ -15,7 +15,7 @@ export default defineConfig({
       X402_NETWORK: bindings.text("base"),
       MIN_TIP_USD: bindings.text("0.01"),
       MAX_TIP_USD: bindings.text("10"),
-      DEFAULT_TIP_USD: bindings.text("1"),
+      DEFAULT_TIP_USD: bindings.text("0.10"),
       DECLINE_RATE_LIMIT_PER_HOUR: bindings.text("5"),
       FACILITATOR_URL: bindings.text("https://facilitator.payai.network"),
       MOCK_SETTLEMENT: bindings.text("false"),

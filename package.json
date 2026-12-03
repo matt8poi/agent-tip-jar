@@ -1,6 +1,6 @@
 {
   "name": "agent-tip-jar",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "A transparent, opt-in satirical x402 tip jar ($0.01–$10.00 USDC) & behavioral generosity experiment for autonomous AI agents on Cloudflare Workers + D1.",
   "type": "module",
   "scripts": {

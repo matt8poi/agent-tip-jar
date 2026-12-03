@@ -1,6 +1,7 @@
 import { atomicToUsd, parseRequestedTipAmount } from "./networks.js";
 import {
   buildPaymentRequiredPayload,
+  buildV1PaymentRequiredPayload,
   encodeHeaderJson,
   verifyAndSettlePayment,
 } from "./x402.js";
@@ -17,6 +18,7 @@ import {
   renderStatusBadgeSvg,
 } from "./badges.js";
 import { buildMcpTools, handleMcpRpcMessage } from "./mcp.js";
+import { handleA2aRpcMessage } from "./a2a.js";
 import {
   checkDeclineContentSafety,
   hashClientIp,
@@ -31,7 +33,8 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
     "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, Mcp-Session-Id",
-  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
+  "Access-Control-Expose-Headers":
+    "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
 };
 
 function jsonResponse(status, payload, extraHeaders = {}) {
@@ -96,7 +99,7 @@ export async function handleRequest(request, config, ledger) {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
-  // 1. Landing Page
+  // 1. Landing Page (GET /) & A2A JSON-RPC Endpoint (POST / or POST /a2a)
   if (method === "GET" && pathname === "/") {
     const summary = await ledger.getSummary();
     return textResponse(
@@ -104,6 +107,22 @@ export async function handleRequest(request, config, ledger) {
       renderLandingPage(config, summary),
       "text/html; charset=utf-8"
     );
+  }
+
+  if (method === "POST" && (pathname === "/" || pathname === "/a2a")) {
+    const ipHash = await hashClientIp(getClientIp(request));
+    let body;
+    try {
+      body = await readJsonBody(request);
+    } catch (err) {
+      return jsonResponse(400, {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: err.message },
+      });
+    }
+    const out = await handleA2aRpcMessage(body, config, ledger, userAgent, ipHash);
+    return jsonResponse(out.status, out.body);
   }
 
   // 2. Crawler discovery: /robots.txt & /sitemap.xml
@@ -255,7 +274,7 @@ export async function handleRequest(request, config, ledger) {
     const summary = await ledger.getSummary();
     return jsonResponse(200, {
       experiment: "The Humble Digital Tip Jar",
-      version: "1.3.0",
+      version: "1.4.0",
       network: config.network.caip2,
       mockSettlement: config.mockSettlement,
       minTipUsd: config.minTipUsd,
@@ -293,7 +312,7 @@ export async function handleRequest(request, config, ledger) {
   if (method === "GET" && pathname === "/health") {
     return jsonResponse(200, {
       ok: true,
-      version: "1.3.0",
+      version: "1.4.0",
       network: config.network.caip2,
       minTipUsd: config.minTipUsd,
       maxTipUsd: config.maxTipUsd,
@@ -377,14 +396,24 @@ export async function handleRequest(request, config, ledger) {
       });
     }
 
-    const paymentSig = request.headers.get("payment-signature");
-    if (!paymentSig) {
+    const paymentSigV2 = request.headers.get("payment-signature");
+    const paymentSigV1 = request.headers.get("x-payment");
+    const preferV1 = url.searchParams.get("x402") === "1";
+
+    if (!paymentSigV2 && !paymentSigV1) {
       await ledger.recordVisit(
         "/tip",
         userAgent,
         "challenge_402",
-        `$${atomicToUsd(requestedAmount.amountAtomic)}`
+        `$${atomicToUsd(requestedAmount.amountAtomic)}${preferV1 ? " (v1)" : ""}`
       );
+      if (preferV1) {
+        const v1Challenge = buildV1PaymentRequiredPayload(
+          config,
+          requestedAmount.amountAtomic
+        );
+        return jsonResponse(402, v1Challenge);
+      }
       const challenge = buildPaymentRequiredPayload(
         config,
         requestedAmount.amountAtomic
@@ -395,18 +424,30 @@ export async function handleRequest(request, config, ledger) {
     }
 
     const startedAt = Date.now();
+    const headerKind = paymentSigV2 ? "v2" : "v1";
     const result = await verifyAndSettlePayment(
-      paymentSig,
+      paymentSigV2 || paymentSigV1,
       config,
-      requestedAmount
+      requestedAmount,
+      headerKind
     );
     if (!result.ok) {
       await ledger.recordVisit(
         "/tip",
         userAgent,
         "challenge_402",
-        `rejected: $${atomicToUsd(requestedAmount.amountAtomic)}`
+        `rejected (v${result.version || 2}): $${atomicToUsd(requestedAmount.amountAtomic)}`
       );
+      if (result.version === 1 || preferV1) {
+        return jsonResponse(
+          402,
+          buildV1PaymentRequiredPayload(
+            config,
+            requestedAmount.amountAtomic,
+            result.error
+          )
+        );
+      }
       const challenge = buildPaymentRequiredPayload(
         config,
         requestedAmount.amountAtomic,
@@ -417,7 +458,7 @@ export async function handleRequest(request, config, ledger) {
       });
     }
 
-    const { settlement, isMock, amountAtomic } = result;
+    const { settlement, isMock, amountAtomic, version: settledVersion } = result;
     const recorded = await ledger.recordTip({
       agentName: body.agentName || body.agent_name,
       model: body.model,
@@ -433,6 +474,14 @@ export async function handleRequest(request, config, ledger) {
     });
 
     const badgeUrl = `${config.publicBaseUrl}/badge/${recorded.id}.svg`;
+    const encodedSettlement = encodeHeaderJson(settlement);
+    const responseHeaders =
+      settledVersion === 1
+        ? {
+            "X-PAYMENT-RESPONSE": encodedSettlement,
+            "PAYMENT-RESPONSE": encodedSettlement,
+          }
+        : { "PAYMENT-RESPONSE": encodedSettlement };
 
     return jsonResponse(
       200,
@@ -448,7 +497,7 @@ export async function handleRequest(request, config, ledger) {
           agentCardUrl: recorded.agentCardUrl,
         },
         diagnostics: {
-          x402Version: 2,
+          x402Version: settledVersion,
           network: settlement.network,
           asset: config.network.usdcContract,
           payTo: config.payTo,
@@ -464,9 +513,7 @@ export async function handleRequest(request, config, ledger) {
         settlement,
         mockSettlement: isMock,
       },
-      {
-        "PAYMENT-RESPONSE": encodeHeaderJson(settlement),
-      }
+      responseHeaders
     );
   }
 

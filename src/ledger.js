@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pickHaiku, randomHex, sanitize, sanitizePublicHttpsUrl } from "./haiku.js";
-import { classifyClientFamily } from "./safety.js";
+import { classifyClientFamily, isHealthCheckProbe } from "./safety.js";
 
 function computeModelBreakdown(tipRows, declineRows) {
   const map = new Map();
@@ -102,6 +102,10 @@ export class Ledger {
 
   recordVisit(reqPath, userAgent = "", eventType = "discovery", detail = null) {
     const family = classifyClientFamily(userAgent);
+    const effectiveType =
+      eventType !== "a2a_message" && isHealthCheckProbe(userAgent)
+        ? "health_probe"
+        : String(eventType || "discovery").slice(0, 40);
     const stmt = this.db.prepare(
       "INSERT INTO visits (created_at, path, user_agent, event_type, client_family, detail) VALUES (?, ?, ?, ?, ?, ?)"
     );
@@ -109,7 +113,7 @@ export class Ledger {
       new Date().toISOString(),
       reqPath,
       String(userAgent).slice(0, 240),
-      String(eventType || "discovery").slice(0, 40),
+      effectiveType,
       family,
       detail ? String(detail).slice(0, 140) : null
     );
@@ -257,9 +261,17 @@ export class Ledger {
       )
       .get();
 
+    const a2aHits = this.db
+      .prepare("SELECT COUNT(*) AS count FROM visits WHERE event_type = 'a2a_message'")
+      .get();
+
+    const healthProbeHits = this.db
+      .prepare("SELECT COUNT(*) AS count FROM visits WHERE event_type = 'health_probe'")
+      .get();
+
     const walkBys = this.db
       .prepare(
-        "SELECT id, created_at, path, event_type, client_family, detail FROM visits ORDER BY created_at DESC LIMIT 18"
+        "SELECT id, created_at, path, event_type, client_family, detail FROM visits WHERE event_type != 'health_probe' ORDER BY created_at DESC LIMIT 18"
       )
       .all();
 
@@ -277,10 +289,12 @@ export class Ledger {
     const totalDeclines = Number(declineTotals.count || 0);
     const totalDiscovery = Number(discoveryHits.count || 0);
     const totalChallenges = Number(challengeHits.count || 0);
+    const totalA2a = Number(a2aHits.count || 0);
+    const totalHealthProbes = Number(healthProbeHits.count || 0);
     const totalResponses = totalTips + totalDeclines;
     const silentWalkBysCount = Math.max(
       0,
-      totalDiscovery + totalChallenges - totalResponses
+      totalDiscovery + totalChallenges + totalA2a - totalResponses
     );
     const generosityRate =
       totalResponses > 0
@@ -294,6 +308,8 @@ export class Ledger {
         totalDeclines,
         discoveryHits: totalDiscovery,
         challenge402Hits: totalChallenges,
+        a2aMessageHits: totalA2a,
+        healthProbeHits: totalHealthProbes,
         silentWalkBys: silentWalkBysCount,
         generosityRatePercent: generosityRate,
       },
