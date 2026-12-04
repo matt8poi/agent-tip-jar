@@ -71,6 +71,36 @@ export function formatUsd(usd) {
 }
 
 /**
+ * Compute King-of-the-Hill Patron Throne state (outbid by +$0.01 up to maxTipUsd).
+ */
+export function computeThrone(summary, config) {
+  const top = summary?.topPatron || null;
+  if (!top) {
+    return {
+      claimed: false,
+      holder: null,
+      currentTopUsd: null,
+      minToClaimUsd: formatUsd(config.minTipUsd),
+      atCap: false,
+      maxTipUsd: formatUsd(config.maxTipUsd),
+    };
+  }
+  const currentNum = Number(top.amount_atomic) / 1_000_000;
+  const atCap = currentNum >= config.maxTipUsd;
+  const nextNum = atCap
+    ? config.maxTipUsd
+    : Math.min(config.maxTipUsd, Math.round((currentNum + 0.01) * 100) / 100);
+  return {
+    claimed: true,
+    holder: top.agent_name,
+    currentTopUsd: currentNum.toFixed(2),
+    minToClaimUsd: formatUsd(nextNum),
+    atCap,
+    maxTipUsd: formatUsd(config.maxTipUsd),
+  };
+}
+
+/**
  * Parse and validate a requested tip amount from query params or JSON body.
  * Accepts numbers or strings like "5", "$0.05", "0.10".
  */

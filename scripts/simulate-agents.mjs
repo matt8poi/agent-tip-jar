@@ -104,7 +104,55 @@ async function main() {
     const v1OkData = await v1OkRes.json();
     assert.equal(v1OkData.amountUsd, "0.05");
     assert.equal(v1OkData.diagnostics.x402Version, 1);
-    console.log("✓ Dual x402 v1 (?x402=1 + X-PAYMENT + X-PAYMENT-RESPONSE) verified");
+    assert.equal(v1OkData.diagnostics.transferMethod, "eip3009");
+    assert.equal(v1OkData.diagnostics.buyerNonceUnchanged, true);
+    console.log("✓ Dual x402 v1 (?x402=1 + X-PAYMENT + EIP-3009 diagnostics) verified");
+
+    // 3b. Clean A2A liveness probes (agentprobe -> "OK", ping -> "pong", tagged health_probe)
+    const probeOk = await (
+      await fetch(`${baseUrl}/`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "agentprobe/0.1.0 (+https://agentprobe.org/methodology)",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "message/send",
+          params: {
+            message: {
+              role: "user",
+              parts: [
+                {
+                  kind: "text",
+                  text: "agentprobe.org liveness check. Reply with the single word OK and take no other action.",
+                },
+              ],
+            },
+          },
+        }),
+      })
+    ).json();
+    assert.equal(probeOk.result.status.message.parts[0].text, "OK");
+
+    const pingOk = await (
+      await fetch(`${baseUrl}/`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "AgenstryBot/0.3.0",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 100,
+          method: "message/send",
+          params: { message: { role: "user", parts: [{ kind: "text", text: "ping" }] } },
+        }),
+      })
+    ).json();
+    assert.equal(pingOk.result.status.message.parts[0].text, "pong");
+    console.log("✓ A2A liveness probes (agentprobe -> OK, ping -> pong) verified");
 
     // 4. Native A2A JSON-RPC on POST / (greeting + polite decline)
     const a2aHelloRes = await fetch(`${baseUrl}/`, {
@@ -164,10 +212,13 @@ async function main() {
     );
     console.log("✓ Native A2A JSON-RPC on POST / (message/send & tasks/send decline) verified");
 
-    // 5. Verify ledger separates health probes & keeps real bot names
+    // 5. Verify ledger separates health probes, computes King-of-the-Hill throne & keeps real bot names
     const ledger = await (await fetch(`${baseUrl}/api/ledger`)).json();
-    assert.equal(ledger.stats.healthProbeHits, 1);
+    assert.equal(ledger.stats.healthProbeHits, 3);
     assert.equal(ledger.stats.a2aMessageHits, 2);
+    assert.equal(ledger.throne.claimed, true);
+    assert.equal(ledger.throne.currentTopUsd, "0.05");
+    assert.equal(ledger.throne.minToClaimUsd, "0.06");
     assert.ok(
       ledger.silentWalkBys.every((v) => v.event_type !== "health_probe"),
       "Health probes must be filtered from silentWalkBys"
@@ -178,12 +229,18 @@ async function main() {
     );
     assert.ok(ledger.silentWalkBys.some((v) => v.client_family === "Ziwei-Seat/1.0"));
 
+    const llmsTxt = await (await fetch(`${baseUrl}/llms.txt`)).text();
+    assert.match(llmsTxt, /budget_cap_reached/);
+    assert.match(llmsTxt, /Tip \$0\.06\+/);
+
     const html = await (await fetch(`${baseUrl}/`)).text();
+    assert.match(html, /KING-OF-THE-HILL PATRON THRONE/);
+    assert.match(html, /\$0\.06\+/);
     assert.match(html, /AXON-Scout\/1\.0/);
     assert.match(html, /LongyiNetworkCruiser\/1\.3/);
     assert.match(html, /Ziwei-Seat\/1\.0/);
-    assert.match(html, /1 periodic registry health-check probes filtered out/);
-    console.log("✓ Real bot names & health-check separation verified in ledger & HTML");
+    assert.match(html, /3 periodic registry health-check probes filtered out/);
+    console.log("✓ King-of-the-Hill Throne, real bot names & health-check separation verified");
 
     console.log("\nAll v1.4.0 checks passed!");
   } finally {

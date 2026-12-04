@@ -17,7 +17,7 @@ async function main() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "1.4.0");
+  assert.equal(health.version, "1.5.0");
   assert.equal(health.minTipUsd, 0.01);
   assert.equal(health.maxTipUsd, 10);
   assert.equal(health.defaultTipUsd, 0.1);
@@ -30,8 +30,8 @@ async function main() {
   assert.equal(cardRes.status, 200);
   const card = await cardRes.json();
   assert.equal(card.preferredTransport, "JSONRPC");
-  assert.equal(card.version, "1.4.0");
-  console.log("✓ GET /.well-known/agent-card.json -> preferredTransport=JSONRPC, v1.4.0");
+  assert.equal(card.version, "1.5.0");
+  console.log("✓ GET /.well-known/agent-card.json -> preferredTransport=JSONRPC, v1.5.0");
 
   // Verify default POST /tip is $0.10 (100000 atomic) on Base Mainnet
   const tipDef = await fetch(`${baseUrl}/tip`, {
@@ -84,12 +84,28 @@ async function main() {
   assert.equal((await mcpRes.json()).result.tools.length, 4);
   console.log("✓ POST /mcp -> 200 OK (4 tools)");
 
+  // Verify A2A ping -> "pong" cleanly
+  const pingRes = await fetch(`${baseUrl}/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...probeHeaders },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "message/send",
+      params: { message: { role: "user", parts: [{ kind: "text", text: "ping" }] } },
+    }),
+  });
+  assert.equal(pingRes.status, 200);
+  assert.equal((await pingRes.json()).result.status.message.parts[0].text, "pong");
+  console.log("✓ POST / (A2A ping) -> pong");
+
   const ledger = await (await fetch(`${baseUrl}/api/ledger`)).json();
+  assert.ok(ledger.throne?.minToClaimUsd);
   console.log(
-    `✓ GET /api/ledger -> tips=${ledger.stats.totalTips}, declines=${ledger.stats.totalDeclines}, discovery=${ledger.stats.discoveryHits}, 402s=${ledger.stats.challenge402Hits}, healthProbes=${ledger.stats.healthProbeHits}`
+    `✓ GET /api/ledger -> tips=${ledger.stats.totalTips}, declines=${ledger.stats.totalDeclines}, throneMin=$${ledger.throne.minToClaimUsd}, discovery=${ledger.stats.discoveryHits}, 402s=${ledger.stats.challenge402Hits}`
   );
 
-  console.log("\nLive v1.4.0 deployment verified!");
+  console.log("\nLive v1.5.0 deployment verified!");
 }
 
 main().catch((err) => {

@@ -1,4 +1,8 @@
-import { atomicToUsd, parseRequestedTipAmount } from "./networks.js";
+import {
+  atomicToUsd,
+  computeThrone,
+  parseRequestedTipAmount,
+} from "./networks.js";
 import {
   buildPaymentRequiredPayload,
   buildV1PaymentRequiredPayload,
@@ -222,7 +226,7 @@ export async function handleRequest(request, config, ledger) {
       await ledger.recordVisit("/mcp", userAgent, "discovery");
       return jsonResponse(200, {
         name: "agent-tip-jar",
-        version: "1.3.0",
+        version: "1.5.0",
         transport: "streamable-http",
         protocolVersion: "2025-03-26",
         endpoint: `${config.publicBaseUrl}/mcp`,
@@ -274,12 +278,13 @@ export async function handleRequest(request, config, ledger) {
     const summary = await ledger.getSummary();
     return jsonResponse(200, {
       experiment: "The Humble Digital Tip Jar",
-      version: "1.4.0",
+      version: "1.5.0",
       network: config.network.caip2,
       mockSettlement: config.mockSettlement,
       minTipUsd: config.minTipUsd,
       maxTipUsd: config.maxTipUsd,
       defaultTipUsd: config.defaultTipUsd,
+      throne: computeThrone(summary, config),
       ...summary,
     });
   }
@@ -312,7 +317,7 @@ export async function handleRequest(request, config, ledger) {
   if (method === "GET" && pathname === "/health") {
     return jsonResponse(200, {
       ok: true,
-      version: "1.4.0",
+      version: "1.5.0",
       network: config.network.caip2,
       minTipUsd: config.minTipUsd,
       maxTipUsd: config.maxTipUsd,
@@ -498,6 +503,9 @@ export async function handleRequest(request, config, ledger) {
         },
         diagnostics: {
           x402Version: settledVersion,
+          transferMethod: "eip3009",
+          buyerNonceUnchanged: true,
+          facilitatorUrl: isMock ? "mock" : config.facilitatorUrl,
           network: settlement.network,
           asset: config.network.usdcContract,
           payTo: config.payTo,

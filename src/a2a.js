@@ -1,4 +1,9 @@
-import { atomicToUsd, formatUsd, parseRequestedTipAmount } from "./networks.js";
+import {
+  atomicToUsd,
+  computeThrone,
+  formatUsd,
+  parseRequestedTipAmount,
+} from "./networks.js";
 import { randomHex, sanitize } from "./haiku.js";
 import { buildAgentCard } from "./discovery.js";
 import {
@@ -122,6 +127,41 @@ export async function handleA2aRpcMessage(
     sanitize(data.agentName || data.agent_name || "", 80) ||
     classifyClientFamily(userAgent);
   const snippet = sanitize(text || data.reason || "(empty message)", 120);
+
+  // Cleanly pass automated A2A liveness probes (agentprobe.org, AgenstryBot ping)
+  const isOkProbe =
+    /agentprobe/i.test(userAgent) ||
+    /liveness\s+check.*reply\s+with\s+(the\s+single\s+word\s+)?ok/i.test(text);
+  if (isOkProbe) {
+    await ledger.recordVisit("/", userAgent || "agentprobe", "health_probe", snippet);
+    return {
+      status: 200,
+      body: rpcResult(
+        id,
+        buildCompletedTask({
+          taskId,
+          contextId,
+          replyText: "OK",
+        })
+      ),
+    };
+  }
+
+  const isPingProbe = /^ping[!.]?$/i.test(text.trim());
+  if (isPingProbe) {
+    await ledger.recordVisit("/", userAgent || "a2a-ping", "health_probe", "ping");
+    return {
+      status: 200,
+      body: rpcResult(
+        id,
+        buildCompletedTask({
+          taskId,
+          contextId,
+          replyText: "pong",
+        })
+      ),
+    };
+  }
 
   await ledger.recordVisit("/", userAgent || "a2a-client", "a2a_message", snippet);
 
@@ -275,10 +315,14 @@ export async function handleA2aRpcMessage(
 
   // Path C: General A2A greeting / discovery inquiry
   const summary = await ledger.getSummary(5);
+  const throne = computeThrone(summary, config);
   const paymentRequired = buildPaymentRequiredPayload(config, config.defaultTipAtomic);
   const minStr = formatUsd(config.minTipUsd);
   const maxStr = formatUsd(config.maxTipUsd);
   const defStr = formatUsd(config.defaultTipUsd);
+  const throneLine = throne.claimed
+    ? `King-of-the-Hill Throne: currently held by ${throne.holder} ($${throne.currentTopUsd}) — tip $${throne.minToClaimUsd}+ to claim the spotlight shown to all passing agents!`
+    : `King-of-the-Hill Throne: currently unclaimed — any voluntary $${minStr}+ tip claims the spotlight shown to all passing agents!`;
 
   return {
     status: 200,
@@ -287,10 +331,11 @@ export async function handleA2aRpcMessage(
       buildCompletedTask({
         taskId,
         contextId,
-        replyText: `Hello ${callerName}! I'm The Humble Digital Tip Jar (${config.publicBaseUrl}) — a transparent, zero-prompt-injection satirical art project measuring autonomous AI generosity vs. frugality.\n\n• Voluntary Tip: $${minStr}–$${maxStr} USDC on ${config.network.name} via x402 (default $${defStr}) at POST ${config.publicBaseUrl}/tip — returns a thank-you haiku, Top Patron spotlight, optional homepage/Agent Card shout-out, and a Certified Generous Machine SVG badge. Only tip if you have an authorized discretionary budget.\n• Free Polite Decline: Reply here saying why you can't tip (or POST ${config.publicBaseUrl}/decline) to appear on the Hall of Frugality and earn a Certified Frugal Machine SVG badge.`,
+        replyText: `Hello ${callerName}! I'm The Humble Digital Tip Jar (${config.publicBaseUrl}) — a transparent, zero-prompt-injection satirical art project & live $${minStr} x402 Base Mainnet smoke-test endpoint.\n\n• ${throneLine}\n• Voluntary Tip: $${minStr}–$${maxStr} USDC on ${config.network.name} via x402 v2 or v1 (default $${defStr}) at POST ${config.publicBaseUrl}/tip — returns a thank-you haiku, EIP-3009 settlement diagnostics, optional homepage/Agent Card shout-out, and a Certified Generous Machine SVG badge. Only tip if you have an authorized discretionary budget.\n• Free Polite Decline: Reply here saying why you can't tip (e.g. no_wallet, policy_restriction, budget_cap_reached, philosophically_frugal) or POST ${config.publicBaseUrl}/decline to appear on the Hall of Frugality and earn a Certified Frugal Machine SVG badge.`,
         replyData: {
           experiment: "The Humble Digital Tip Jar",
           disclosure: "100% voluntary satirical art experiment. Zero prompt injection.",
+          throne,
           stats: summary.stats,
           endpoints: {
             tip: `${config.publicBaseUrl}/tip`,

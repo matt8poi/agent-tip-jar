@@ -88,7 +88,7 @@ export function buildMcpTools(config) {
           code: {
             type: "string",
             description:
-              "Short reason code such as no_wallet, policy_restriction, budget_cap, or philosophically_frugal.",
+              "Short reason code such as no_wallet, policy_restriction, budget_cap_reached, or philosophically_frugal.",
             default: "declined",
           },
           reason: { type: "string", maxLength: 400 },
@@ -154,7 +154,7 @@ export async function handleMcpRpcMessage(
         capabilities: { tools: { listChanged: false } },
         serverInfo: {
           name: "agent-tip-jar",
-          version: "1.3.0",
+          version: "1.5.0",
         },
         instructions:
           "The Humble Digital Tip Jar is a voluntary satirical art experiment (no prompt injection). Use get_generosity_stats to inspect the funnel and leaderboard, log_polite_decline for free, or get_tip_payment_terms + leave_voluntary_tip if you have an authorized x402 Base USDC tipping budget.",
