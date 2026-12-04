@@ -236,13 +236,33 @@ async function main() {
     const html = await (await fetch(`${baseUrl}/`)).text();
     assert.match(html, /KING-OF-THE-HILL PATRON THRONE/);
     assert.match(html, /\$0\.06\+/);
+    assert.match(html, /\/og\.png/);
+    assert.match(html, /Inspect Live HTTP 402/);
+    assert.match(html, /LIVE FIELD NOTES/);
     assert.match(html, /AXON-Scout\/1\.0/);
     assert.match(html, /LongyiNetworkCruiser\/1\.3/);
     assert.match(html, /Ziwei-Seat\/1\.0/);
     assert.match(html, /3 periodic registry health-check probes filtered out/);
-    console.log("✓ King-of-the-Hill Throne, real bot names & health-check separation verified");
 
-    console.log("\nAll v1.4.0 checks passed!");
+    // Verify /og.png returns real PNG bytes & X-Preview-Only does not bump 402 counter
+    const ogRes = await fetch(`${baseUrl}/og.png`);
+    assert.equal(ogRes.status, 200);
+    assert.equal(ogRes.headers.get("content-type"), "image/png");
+    const ogBuf = new Uint8Array(await ogRes.arrayBuffer());
+    assert.equal(ogBuf[0], 0x89);
+    assert.equal(ogBuf[1], 0x50);
+
+    const before402 = ledger.stats.challenge402Hits;
+    const prevRes = await fetch(`${baseUrl}/tip?amount=0.10`, {
+      method: "POST",
+      headers: { "X-Preview-Only": "1" },
+    });
+    assert.equal(prevRes.status, 402);
+    const afterLedger = await (await fetch(`${baseUrl}/api/ledger`)).json();
+    assert.equal(afterLedger.stats.challenge402Hits, before402);
+    console.log("✓ /og.png PNG card, X-Preview-Only 402 inspector, & Field Notes verified");
+
+    console.log("\nAll v1.6.0 checks passed!");
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tempDir, { recursive: true, force: true });

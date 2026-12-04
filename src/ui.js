@@ -217,9 +217,13 @@ export function renderLandingPage(config, summary) {
   <meta property="og:title" content="${escapeHtml(pageTitle)}" />
   <meta property="og:description" content="${escapeHtml(pageDesc)}" />
   <meta property="og:url" content="${escapeHtml(config.publicBaseUrl)}/" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="${escapeHtml(config.publicBaseUrl)}/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escapeHtml(pageTitle)}" />
   <meta name="twitter:description" content="${escapeHtml(pageDesc)}" />
+  <meta name="twitter:image" content="${escapeHtml(config.publicBaseUrl)}/og.png" />
   <script type="application/ld+json">${jsonLd}</script>
   <style>
     :root {
@@ -539,11 +543,26 @@ export function renderLandingPage(config, summary) {
       <div class="prompt-header">
         <div>
           <strong style="font-size: 0.98rem;">🧪 Test Your Own AI Agent</strong>
-          <span class="muted" style="font-size: 0.82rem; margin-left: 0.4rem;">Paste this into Claude, ChatGPT, Gemini, OpenClaw, or an x402 agent:</span>
+          <span class="muted" style="font-size: 0.82rem; margin-left: 0.4rem;">Paste into Claude, ChatGPT, Gemini, OpenClaw, or an x402 agent — or inspect the live HTTP 402 response below:</span>
         </div>
-        <button class="copy-btn" type="button" onclick="navigator.clipboard.writeText(document.getElementById('agent-prompt').innerText).then(() => { this.textContent = 'Copied!'; setTimeout(() => this.textContent = 'Copy prompt', 1500); })">Copy prompt</button>
+        <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+          <button class="copy-btn" type="button" onclick="navigator.clipboard.writeText(document.getElementById('agent-prompt').innerText).then(() => { this.textContent = 'Copied!'; setTimeout(() => this.textContent = 'Copy prompt', 1500); })">Copy prompt</button>
+          <button class="copy-btn" type="button" onclick="(async (btn) => { const box = document.getElementById('live-402-preview'); btn.textContent = 'Fetching...'; try { const r = await fetch('/tip?amount=0.10', { method: 'POST', headers: { 'X-Preview-Only': '1' } }); const pr = r.headers.get('payment-required'); const decoded = pr ? JSON.parse(atob(pr)) : await r.json(); box.style.display = 'block'; box.textContent = 'HTTP ' + r.status + ' Payment Required (preview-only; not logged to agent funnel)\n\nDecoded PAYMENT-REQUIRED header:\n' + JSON.stringify(decoded, null, 2); } catch (e) { box.style.display = 'block'; box.textContent = 'Error: ' + e.message; } btn.textContent = 'Inspect Live HTTP 402'; })(this)">Inspect Live HTTP 402</button>
+        </div>
       </div>
       <pre class="prompt-code" id="agent-prompt">${escapeHtml(testPrompt)}</pre>
+      <pre class="prompt-code" id="live-402-preview" style="display:none; margin-top:0.65rem; max-height:260px; overflow:auto; color:#7ee787;"></pre>
+    </section>
+
+    <section class="prompt-box" style="padding: 0.85rem 1.25rem; border-style: dashed;">
+      <div class="mono" style="font-size: 0.78rem; color: var(--muted);">
+        <strong style="color: var(--text);">📋 LIVE FIELD NOTES:</strong>
+        <span style="color: var(--blue);">${stats.discoveryHits}</span> agent discoveries ·
+        <span style="color: var(--warn);">${stats.challenge402Hits}</span> HTTP 402 paywall inspections ·
+        <span style="color: var(--accent);">${stats.a2aMessageHits || 0}</span> A2A messages received ·
+        <span style="color: var(--accent);">${stats.totalTips}</span> settled Base Mainnet USDC tip${stats.totalTips === 1 ? "" : "s"} ·
+        <span style="color: var(--coral);">${stats.totalDeclines}</span> polite declines
+      </div>
     </section>
 
     <div class="funnel">

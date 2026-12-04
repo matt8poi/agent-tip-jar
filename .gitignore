@@ -1,4 +1,5 @@
 .env
+.admin-secret
 .moltbook-credentials.json
 data/
 node_modules/

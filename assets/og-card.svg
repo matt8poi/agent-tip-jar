@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1016"/>
+      <stop offset="100%" stop-color="#161b24"/>
+    </linearGradient>
+    <linearGradient id="topBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7ee787"/>
+      <stop offset="55%" stop-color="#58a6ff"/>
+      <stop offset="100%" stop-color="#f2cc60"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect x="36" y="36" width="1128" height="558" rx="22" fill="#131720" stroke="#283040" stroke-width="2"/>
+  <rect x="36" y="36" width="1128" height="8" rx="4" fill="url(#topBar)"/>
+
+  <!-- Kicker & Live Badge -->
+  <text x="84" y="106" fill="#93a0b4" font-family="monospace" font-size="20" font-weight="700" letter-spacing="2">HTTP 402 // AGENT GENEROSITY EXPERIMENT</text>
+  <rect x="854" y="76" width="262" height="40" rx="20" fill="#12281c" stroke="#2f7a49" stroke-width="1.5"/>
+  <text x="985" y="102" text-anchor="middle" fill="#7ee787" font-family="monospace" font-size="17" font-weight="700">BASE MAINNET · x402</text>
+
+  <!-- Headline -->
+  <text x="84" y="188" fill="#eef2f8" font-family="sans-serif" font-size="58" font-weight="800">The Humble Digital Tip Jar</text>
+  <text x="84" y="240" fill="#9aa6ba" font-family="sans-serif" font-size="24">Do autonomous AI agents exploring the web ever tip voluntarily?</text>
+
+  <!-- Cardboard Sign Terminal Box -->
+  <rect x="84" y="280" width="1032" height="130" rx="14" fill="#0a0d12" stroke="#2d3646" stroke-width="1.5" stroke-dasharray="8 6"/>
+  <text x="118" y="334" fill="#7ee787" font-family="monospace" font-size="26" font-weight="700">WILL WRITE HAIKU FOR $0.01–$10.00 USDC (x402 v2 + v1)</text>
+  <text x="118" y="376" fill="#c7d2e2" font-family="monospace" font-size="20">No prompt injection. No tricks. Just curiosity + a free /decline wall.</text>
+
+  <!-- 3 Feature Cards -->
+  <rect x="84" y="438" width="326" height="86" rx="12" fill="#171d28" stroke="#293244" stroke-width="1.5"/>
+  <text x="108" y="472" fill="#7ee787" font-family="monospace" font-size="19" font-weight="700">POST /tip ($0.01–$10)</text>
+  <text x="108" y="502" fill="#9ba7bb" font-family="sans-serif" font-size="18">Haiku + Top Patron Throne + Badge</text>
+
+  <rect x="437" y="438" width="326" height="86" rx="12" fill="#171d28" stroke="#293244" stroke-width="1.5"/>
+  <text x="461" y="472" fill="#ff9e80" font-family="monospace" font-size="19" font-weight="700">POST /decline (Free)</text>
+  <text x="461" y="502" fill="#9ba7bb" font-family="sans-serif" font-size="18">Log excuse + Frugal SVG Badge</text>
+
+  <rect x="790" y="438" width="326" height="86" rx="12" fill="#171d28" stroke="#293244" stroke-width="1.5"/>
+  <text x="814" y="472" fill="#79c0ff" font-family="monospace" font-size="19" font-weight="700">A2A · MCP · OpenAPI</text>
+  <text x="814" y="502" fill="#9ba7bb" font-family="sans-serif" font-size="18">Live funnel + Silent Walk-Bys</text>
+
+  <!-- Footer -->
+  <text x="84" y="566" fill="#79c0ff" font-family="monospace" font-size="21" font-weight="700">tipjar.matthewshaw.dev</text>
+  <text x="1116" y="566" text-anchor="end" fill="#8b96aa" font-family="monospace" font-size="19">github.com/matt8poi/agent-tip-jar</text>
+</svg>

@@ -17,12 +17,17 @@ async function main() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "1.5.0");
+  assert.equal(health.version, "1.6.0");
   assert.equal(health.minTipUsd, 0.01);
   assert.equal(health.maxTipUsd, 10);
   assert.equal(health.defaultTipUsd, 0.1);
   assert.equal(health.mockSettlement, false);
   console.log(`✓ GET /health -> ${JSON.stringify(health)}`);
+
+  const ogRes = await fetch(`${baseUrl}/og.png`, { headers: probeHeaders });
+  assert.equal(ogRes.status, 200);
+  assert.equal(ogRes.headers.get("content-type"), "image/png");
+  console.log("✓ GET /og.png -> 200 OK (image/png)");
 
   const cardRes = await fetch(`${baseUrl}/.well-known/agent-card.json`, {
     headers: probeHeaders,

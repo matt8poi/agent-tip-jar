@@ -23,6 +23,7 @@ import {
 } from "./badges.js";
 import { buildMcpTools, handleMcpRpcMessage } from "./mcp.js";
 import { handleA2aRpcMessage } from "./a2a.js";
+import { getOgImageBytes } from "./og-image.js";
 import {
   checkDeclineContentSafety,
   hashClientIp,
@@ -36,7 +37,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, Mcp-Session-Id",
+    "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, Mcp-Session-Id, X-Preview-Only",
   "Access-Control-Expose-Headers":
     "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
 };
@@ -129,7 +130,18 @@ export async function handleRequest(request, config, ledger) {
     return jsonResponse(out.status, out.body);
   }
 
-  // 2. Crawler discovery: /robots.txt & /sitemap.xml
+  // 2. Social preview card (1200x630 PNG) & crawler discovery
+  if (method === "GET" && pathname === "/og.png") {
+    return new Response(getOgImageBytes(), {
+      status: 200,
+      headers: {
+        "Content-Type": "image/png",
+        "Cache-Control": "public, max-age=86400",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  }
+
   if (method === "GET" && pathname === "/robots.txt") {
     return textResponse(200, renderRobotsTxt(config), "text/plain; charset=utf-8");
   }
@@ -278,7 +290,7 @@ export async function handleRequest(request, config, ledger) {
     const summary = await ledger.getSummary();
     return jsonResponse(200, {
       experiment: "The Humble Digital Tip Jar",
-      version: "1.5.0",
+      version: "1.6.0",
       network: config.network.caip2,
       mockSettlement: config.mockSettlement,
       minTipUsd: config.minTipUsd,
@@ -317,7 +329,7 @@ export async function handleRequest(request, config, ledger) {
   if (method === "GET" && pathname === "/health") {
     return jsonResponse(200, {
       ok: true,
-      version: "1.5.0",
+      version: "1.6.0",
       network: config.network.caip2,
       minTipUsd: config.minTipUsd,
       maxTipUsd: config.maxTipUsd,
@@ -404,14 +416,17 @@ export async function handleRequest(request, config, ledger) {
     const paymentSigV2 = request.headers.get("payment-signature");
     const paymentSigV1 = request.headers.get("x-payment");
     const preferV1 = url.searchParams.get("x402") === "1";
+    const isPreviewOnly = request.headers.get("x-preview-only") === "1";
 
     if (!paymentSigV2 && !paymentSigV1) {
-      await ledger.recordVisit(
-        "/tip",
-        userAgent,
-        "challenge_402",
-        `$${atomicToUsd(requestedAmount.amountAtomic)}${preferV1 ? " (v1)" : ""}`
-      );
+      if (!isPreviewOnly) {
+        await ledger.recordVisit(
+          "/tip",
+          userAgent,
+          "challenge_402",
+          `$${atomicToUsd(requestedAmount.amountAtomic)}${preferV1 ? " (v1)" : ""}`
+        );
+      }
       if (preferV1) {
         const v1Challenge = buildV1PaymentRequiredPayload(
           config,
