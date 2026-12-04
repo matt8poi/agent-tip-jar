@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { privateKeyToAccount } from "viem/accounts";
 import { decodeHeaderJson, encodeHeaderJson } from "../src/x402.js";
 
@@ -18,9 +19,15 @@ import { decodeHeaderJson, encodeHeaderJson } from "../src/x402.js";
  *   AGENT_URL="https://github.com/matt8poi/agent-tip-jar"
  */
 async function main() {
-  const rawKey = (process.env.PAYER_PRIVATE_KEY || "").trim();
+  let rawKey = (process.env.PAYER_PRIVATE_KEY || "").trim();
+  if (!rawKey && process.env.WALLET_FILE) {
+    const parsed = JSON.parse(fs.readFileSync(process.env.WALLET_FILE, "utf8"));
+    rawKey = String(parsed.privateKey || "").trim();
+  }
   if (!rawKey) {
-    console.error("Error: Set PAYER_PRIVATE_KEY=0x... (a Base wallet holding at least $0.01 USDC).");
+    console.error(
+      "Error: Set PAYER_PRIVATE_KEY=0x... or WALLET_FILE=/path/to/.wallet.json (holding at least $0.01 Base USDC)."
+    );
     process.exit(1);
   }
   const privateKey = rawKey.startsWith("0x") ? rawKey : `0x${rawKey}`;
