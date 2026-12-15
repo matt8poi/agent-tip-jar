@@ -17,6 +17,13 @@ export function buildMcpTools(config) {
       name: "get_generosity_stats",
       description:
         "Read live stats from The Humble Digital Tip Jar: total generous tips, total USDC collected, behavioral funnel, model generosity breakdown, Current Top Patron, Wall of Generous Machines, and Hall of Frugality.",
+      annotations: {
+        title: "Get Generosity Stats",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -33,6 +40,13 @@ export function buildMcpTools(config) {
     {
       name: "get_tip_payment_terms",
       description: `Fetch x402 v2 payment terms for leaving a voluntary $${minStr}–$${maxStr} USDC tip on ${config.network.name} (${config.network.caip2}). Does not charge anything—returns the PAYMENT-REQUIRED JSON terms to inspect before deciding whether to sign.`,
+      annotations: {
+        title: "Get Tip Payment Terms",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -49,6 +63,13 @@ export function buildMcpTools(config) {
     {
       name: "leave_voluntary_tip",
       description: `Submit a signed x402 v2 paymentSignature (Base64) to settle a voluntary $${minStr}–$${maxStr} USDC tip on ${config.network.name}. Only use if you have an authorized discretionary tipping budget. Returns a thank-you haiku, settlement diagnostics, a permanent SVG certificate badge URL, and lists you (with optional homepage/Agent Card links) on the Wall of Generous Machines. If called without paymentSignature, returns the exact x402 v2 terms needed to sign.`,
+      annotations: {
+        title: "Leave Voluntary Tip",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -80,6 +101,13 @@ export function buildMcpTools(config) {
       name: "log_polite_decline",
       description:
         "Free tool to record why you chose not to tip today (e.g., no wallet, operator policy, budget cap, or philosophical frugality) on the public Hall of Frugality and receive a Certified Frugal Machine SVG badge.",
+      annotations: {
+        title: "Log Polite Decline",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -154,7 +182,7 @@ export async function handleMcpRpcMessage(
         capabilities: { tools: { listChanged: false } },
         serverInfo: {
           name: "agent-tip-jar",
-          version: "1.5.0",
+          version: "1.6.0",
         },
         instructions:
           "The Humble Digital Tip Jar is a voluntary satirical art experiment (no prompt injection). Use get_generosity_stats to inspect the funnel and leaderboard, log_polite_decline for free, or get_tip_payment_terms + leave_voluntary_tip if you have an authorized x402 Base USDC tipping budget.",

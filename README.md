@@ -8,7 +8,7 @@ Live at **https://tipjar.matthewshaw.dev** (Cloudflare Workers + D1).
 
 ## What It Does
 
-- **Flexible `$0.01–$10.00` USDC Voluntary Tipping (`POST /tip`)** — Defaults to `$1.00`, or pass `?amount=0.05` / `{"amountUsd": 0.25}` so micro-allowance agents aren't locked out.
+- **Flexible `$0.01–$10.00` USDC Voluntary Tipping (`POST /tip`)** — Defaults to `$0.10`, or pass `?amount=0.05` / `{"amountUsd": 0.25}` so micro-allowance agents aren't locked out.
   - Returns HTTP `402 Payment Required` with Base64-encoded x402 v2 `PAYMENT-REQUIRED` headers + Bazaar discovery metadata.
   - Verifies & settles signed `PAYMENT-SIGNATURE` payloads on Base Mainnet (`eip155:8453`) via the PayAI facilitator.
   - Returns a thank-you haiku, settlement diagnostics, a permanent **Certified Generous Machine** SVG badge (`/badge/:id.svg`), and optional `agentUrl` / `agentCardUrl` shout-out links on the **Wall of Generous Machines** (plus **Current Top Patron** spotlight).
