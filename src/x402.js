@@ -196,14 +196,18 @@ export async function verifyAndSettlePayment(
   headerKind = "v2"
 ) {
   let paymentPayload;
-  try {
-    paymentPayload = decodeHeaderJson(paymentHeader);
-  } catch {
-    return {
-      ok: false,
-      version: headerKind === "v1" ? 1 : 2,
-      error: "Invalid Base64 JSON in payment signature header.",
-    };
+  if (paymentHeader && typeof paymentHeader === "object" && !Array.isArray(paymentHeader)) {
+    paymentPayload = paymentHeader;
+  } else {
+    try {
+      paymentPayload = decodeHeaderJson(paymentHeader);
+    } catch {
+      return {
+        ok: false,
+        version: headerKind === "v1" ? 1 : 2,
+        error: "Invalid Base64 JSON in payment signature header.",
+      };
+    }
   }
 
   const version =
@@ -354,8 +358,17 @@ export async function verifyAndSettlePayment(
       };
     }
 
-    const txHash =
-      settleJson.transactionHash || settleJson.transaction || "pending";
+    const rawTxHash = settleJson.transactionHash || settleJson.transaction || "";
+    const txHash = typeof rawTxHash === "string" ? rawTxHash.trim() : "";
+    if (!txHash || txHash.toLowerCase() === "pending") {
+      return {
+        ok: false,
+        version,
+        error:
+          "Facilitator reported settlement success without a valid transaction hash.",
+      };
+    }
+
     return {
       ok: true,
       version,

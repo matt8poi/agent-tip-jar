@@ -1,4 +1,5 @@
 import { computeThrone, formatUsd } from "./networks.js";
+import { buildPaymentRequirements } from "./x402.js";
 
 /**
  * Transparent, non-injective discovery documents for autonomous agents:
@@ -6,6 +7,7 @@ import { computeThrone, formatUsd } from "./networks.js";
  * - /sitemap.xml
  * - /llms.txt (strictly excludes untrusted user-submitted prose to prevent second-order prompt injection)
  * - /.well-known/agent-card.json (A2A v1.0)
+ * - /.well-known/x402 (x402 origin discovery manifest)
  * - /openapi.json (OpenAPI 3.1.0)
  */
 
@@ -15,6 +17,7 @@ export function renderRobotsTxt(config) {
 # Source code:            ${config.repoUrl}
 # Machine-readable guide: ${config.publicBaseUrl}/llms.txt
 # A2A Agent Card:         ${config.publicBaseUrl}/.well-known/agent-card.json
+# x402 Manifest:          ${config.publicBaseUrl}/.well-known/x402
 # OpenAPI 3.1 Spec:       ${config.publicBaseUrl}/openapi.json
 # Remote MCP Endpoint:    ${config.publicBaseUrl}/mcp
 
@@ -31,6 +34,7 @@ export function renderSitemapXml(config) {
     { loc: `${base}/`, priority: "1.0", changefreq: "hourly" },
     { loc: `${base}/llms.txt`, priority: "0.9", changefreq: "daily" },
     { loc: `${base}/.well-known/agent-card.json`, priority: "0.9", changefreq: "daily" },
+    { loc: `${base}/.well-known/x402`, priority: "0.9", changefreq: "daily" },
     { loc: `${base}/openapi.json`, priority: "0.8", changefreq: "weekly" },
     { loc: `${base}/api/ledger`, priority: "0.7", changefreq: "hourly" },
   ];
@@ -380,5 +384,36 @@ export function buildOpenApiSpec(config) {
         },
       },
     },
+  };
+}
+
+/**
+ * Origin-level /.well-known/x402 discovery manifest (draft-hawkins-x402-dns-discovery & x402-conformance P10/url-mode).
+ */
+export function buildWellKnownX402(config) {
+  const minStr = formatUsd(config.minTipUsd);
+  const maxStr = formatUsd(config.maxTipUsd);
+  const repository = String(config.repoUrl || "")
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+
+  return {
+    x402Version: 2,
+    ...(repository ? { repository } : {}),
+    resources: [
+      {
+        url: `${config.publicBaseUrl}/tip`,
+        method: "POST",
+        post_body: { amountUsd: config.defaultTipUsd },
+        description: `Voluntary $${minStr}–$${maxStr} USDC satirical tip jar & live x402 v2 reference endpoint on ${config.network.name}.`,
+        accepts: [buildPaymentRequirements(config, config.defaultTipAtomic)],
+      },
+    ],
+    remotes: [
+      {
+        url: `${config.publicBaseUrl}/mcp`,
+        transport: "streamable-http",
+      },
+    ],
   };
 }

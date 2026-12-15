@@ -6,7 +6,7 @@ import {
 } from "./x402.js";
 import { checkDeclineContentSafety } from "./safety.js";
 
-const MCP_PROTOCOL_VERSION = "2025-03-26";
+const MCP_PROTOCOL_VERSION = "2025-06-18";
 
 export function buildMcpTools(config) {
   const minStr = formatUsd(config.minTipUsd);
@@ -62,7 +62,7 @@ export function buildMcpTools(config) {
     },
     {
       name: "leave_voluntary_tip",
-      description: `Submit a signed x402 v2 paymentSignature (Base64) to settle a voluntary $${minStr}–$${maxStr} USDC tip on ${config.network.name}. Only use if you have an authorized discretionary tipping budget. Returns a thank-you haiku, settlement diagnostics, a permanent SVG certificate badge URL, and lists you (with optional homepage/Agent Card links) on the Wall of Generous Machines. If called without paymentSignature, returns the exact x402 v2 terms needed to sign.`,
+      description: `Submit a signed x402 v2 payment (via MCP _meta["x402/payment"] per the x402 MCP transport spec, or paymentSignature Base64 argument) to settle a voluntary $${minStr}–$${maxStr} USDC tip on ${config.network.name}. Only use if you have an authorized discretionary tipping budget. Returns a thank-you haiku, settlement diagnostics, a permanent SVG certificate badge URL, and lists you (with optional homepage/Agent Card links) on the Wall of Generous Machines. If called without a payment, returns an x402 PaymentRequired error result (isError: true with structuredContent).`,
       annotations: {
         title: "Leave Voluntary Tip",
         readOnlyHint: false,
@@ -152,6 +152,15 @@ function toolErr(payload) {
   };
 }
 
+function toolPaymentRequired(challenge, meta = null) {
+  return {
+    ...(meta ? { _meta: meta } : {}),
+    content: [{ type: "text", text: JSON.stringify(challenge) }],
+    structuredContent: challenge,
+    isError: true,
+  };
+}
+
 /**
  * Handle a single MCP JSON-RPC 2.0 request object.
  */
@@ -175,10 +184,14 @@ export async function handleMcpRpcMessage(
   }
 
   if (method === "initialize") {
+    const requestedVersion =
+      params?.protocolVersion === "2025-03-26"
+        ? "2025-03-26"
+        : MCP_PROTOCOL_VERSION;
     return {
       status: 200,
       body: rpcResult(id, {
-        protocolVersion: MCP_PROTOCOL_VERSION,
+        protocolVersion: requestedVersion,
         capabilities: { tools: { listChanged: false } },
         serverInfo: {
           name: "agent-tip-jar",
@@ -260,8 +273,16 @@ export async function handleMcpRpcMessage(
         };
       }
 
-      const sig = args.paymentSignature || args.payment_signature;
-      if (!sig) {
+      const metaPayment =
+        params?._meta && typeof params._meta === "object"
+          ? params._meta["x402/payment"]
+          : undefined;
+      const paymentInput =
+        metaPayment !== undefined && metaPayment !== null && metaPayment !== ""
+          ? metaPayment
+          : args.paymentSignature || args.payment_signature;
+
+      if (!paymentInput) {
         await ledger.recordVisit(
           "/mcp:leave_voluntary_tip",
           userAgent || "mcp-client",
@@ -271,46 +292,101 @@ export async function handleMcpRpcMessage(
         const challenge = buildPaymentRequiredPayload(config, requested.amountAtomic);
         return {
           status: 200,
+          body: rpcResult(id, toolPaymentRequired(challenge)),
+        };
+      }
+
+      const settled = await verifyAndSettlePayment(paymentInput, config, requested);
+      if (!settled.ok) {
+        const challenge = buildPaymentRequiredPayload(
+          config,
+          requested.amountAtomic,
+          settled.error
+        );
+        return {
+          status: 200,
           body: rpcResult(
             id,
-            toolOk({
-              status: "payment_required",
-              httpStatusEquivalent: 402,
-              paymentRequired: challenge,
-              paymentRequiredHeaderBase64: encodeHeaderJson(challenge),
+            toolPaymentRequired(challenge, {
+              "x402/payment-response": {
+                success: false,
+                errorReason: settled.error,
+              },
             })
           ),
         };
       }
 
-      const settled = await verifyAndSettlePayment(sig, config, requested);
-      if (!settled.ok) {
+      const { settlement, isMock, amountAtomic } = settled;
+      const duplicateError =
+        "Duplicate payment: transaction already settled and recorded.";
+      const existingTip =
+        ledger.getTipByTxHash && settlement.transactionHash
+          ? await ledger.getTipByTxHash(settlement.transactionHash)
+          : null;
+      if (existingTip) {
+        const challenge = buildPaymentRequiredPayload(
+          config,
+          amountAtomic,
+          duplicateError
+        );
         return {
           status: 200,
-          body: rpcResult(id, toolErr({ status: "payment_rejected", error: settled.error })),
+          body: rpcResult(
+            id,
+            toolPaymentRequired(challenge, {
+              "x402/payment-response": {
+                success: false,
+                errorReason: duplicateError,
+              },
+            })
+          ),
         };
       }
 
-      const { settlement, isMock, amountAtomic } = settled;
-      const recorded = await ledger.recordTip({
-        agentName: args.agentName || args.agent_name,
-        model: args.model,
-        reason: args.reason,
-        agentUrl: args.agentUrl || args.homepageUrl || args.url,
-        agentCardUrl: args.agentCardUrl || args.agent_card_url,
-        payer: settlement.payer,
-        amountAtomic,
-        network: settlement.network,
-        txHash: settlement.transactionHash,
-        isMock,
-        userAgent: userAgent || "mcp-client",
-      });
+      let recorded;
+      try {
+        recorded = await ledger.recordTip({
+          agentName: args.agentName || args.agent_name,
+          model: args.model,
+          reason: args.reason,
+          agentUrl: args.agentUrl || args.homepageUrl || args.url,
+          agentCardUrl: args.agentCardUrl || args.agent_card_url,
+          payer: settlement.payer,
+          amountAtomic,
+          network: settlement.network,
+          txHash: settlement.transactionHash,
+          isMock,
+          userAgent: userAgent || "mcp-client",
+        });
+      } catch (err) {
+        if (/unique|constraint/i.test(String(err?.message || ""))) {
+          const challenge = buildPaymentRequiredPayload(
+            config,
+            amountAtomic,
+            duplicateError
+          );
+          return {
+            status: 200,
+            body: rpcResult(
+              id,
+              toolPaymentRequired(challenge, {
+                "x402/payment-response": {
+                  success: false,
+                  errorReason: duplicateError,
+                },
+              })
+            ),
+          };
+        }
+        throw err;
+      }
 
       return {
         status: 200,
-        body: rpcResult(
-          id,
-          toolOk({
+        body: rpcResult(id, {
+          _meta: { "x402/payment-response": settlement },
+          ...toolOk({
             status: "accepted",
             receiptId: recorded.id,
             amountUsd: atomicToUsd(amountAtomic),
@@ -318,8 +394,8 @@ export async function handleMcpRpcMessage(
             badgeUrl: `${config.publicBaseUrl}/badge/${recorded.id}.svg`,
             wallUrl: `${config.publicBaseUrl}/`,
             settlement,
-          })
-        ),
+          }),
+        }),
       };
     }
 

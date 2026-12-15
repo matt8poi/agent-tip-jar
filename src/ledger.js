@@ -98,6 +98,13 @@ export class Ledger {
     ensureCol("visits", "event_type", "event_type TEXT NOT NULL DEFAULT 'discovery'");
     ensureCol("visits", "client_family", "client_family TEXT NOT NULL DEFAULT 'Unknown'");
     ensureCol("visits", "detail", "detail TEXT");
+    try {
+      this.db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_tips_tx_hash_unique ON tips (tx_hash);"
+      );
+    } catch {
+      // Ignore if a pre-existing local dev database already contains duplicate tx_hash rows.
+    }
   }
 
   recordVisit(reqPath, userAgent = "", eventType = "discovery", detail = null) {
@@ -176,6 +183,17 @@ export class Ledger {
   getTipById(id) {
     if (!id || typeof id !== "string") return null;
     return this.db.prepare("SELECT * FROM tips WHERE id = ? LIMIT 1").get(id) || null;
+  }
+
+  getTipByTxHash(txHash) {
+    if (!txHash || typeof txHash !== "string") return null;
+    const normalized = txHash.trim();
+    if (!normalized) return null;
+    return (
+      this.db
+        .prepare("SELECT * FROM tips WHERE LOWER(tx_hash) = LOWER(?) LIMIT 1")
+        .get(normalized) || null
+    );
   }
 
   getDeclineById(id) {

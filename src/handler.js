@@ -12,6 +12,7 @@ import {
 import {
   buildAgentCard,
   buildOpenApiSpec,
+  buildWellKnownX402,
   renderLlmsTxt,
   renderRobotsTxt,
   renderSitemapXml,
@@ -35,9 +36,9 @@ const MAX_BODY_BYTES = 16 * 1024;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, Mcp-Session-Id, X-Preview-Only",
+    "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, Mcp-Session-Id, Mcp-Protocol-Version, X-Preview-Only",
   "Access-Control-Expose-Headers":
     "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
 };
@@ -165,7 +166,7 @@ export async function handleRequest(request, config, ledger) {
     );
   }
 
-  // 4. A2A v1.0 Agent Card & OpenAPI 3.1 Spec
+  // 4. A2A v1.0 Agent Card, x402 Discovery Manifest & OpenAPI 3.1 Spec
   if (
     method === "GET" &&
     (pathname === "/.well-known/agent-card.json" ||
@@ -173,6 +174,14 @@ export async function handleRequest(request, config, ledger) {
   ) {
     await ledger.recordVisit("/.well-known/agent-card.json", userAgent, "discovery");
     return jsonResponse(200, buildAgentCard(config));
+  }
+
+  if (
+    method === "GET" &&
+    (pathname === "/.well-known/x402" || pathname === "/.well-known/x402.json")
+  ) {
+    await ledger.recordVisit("/.well-known/x402", userAgent, "discovery");
+    return jsonResponse(200, buildWellKnownX402(config));
   }
 
   if (method === "GET" && pathname === "/openapi.json") {
@@ -238,9 +247,9 @@ export async function handleRequest(request, config, ledger) {
       await ledger.recordVisit("/mcp", userAgent, "discovery");
       return jsonResponse(200, {
         name: "agent-tip-jar",
-        version: "1.5.0",
+        version: "1.6.0",
         transport: "streamable-http",
-        protocolVersion: "2025-03-26",
+        protocolVersion: "2025-06-18",
         endpoint: `${config.publicBaseUrl}/mcp`,
         description:
           "Send JSON-RPC 2.0 POST requests (initialize, tools/list, tools/call) to interact with The Humble Digital Tip Jar via MCP.",
@@ -390,7 +399,7 @@ export async function handleRequest(request, config, ledger) {
   }
 
   // 11. Voluntary Tip Endpoint ($0.01–$10.00 USDC via x402 v2)
-  if ((method === "POST" || method === "GET") && pathname === "/tip") {
+  if ((method === "POST" || method === "GET" || method === "HEAD") && pathname === "/tip") {
     let body = {};
     if (method === "POST") {
       try {
@@ -418,6 +427,23 @@ export async function handleRequest(request, config, ledger) {
     const preferV1 = url.searchParams.get("x402") === "1";
     const isPreviewOnly = request.headers.get("x-preview-only") === "1";
 
+    // RFC 9110 §9.3.2 & x402 R16a: HEAD answers like unpaid GET without body, never settling payment.
+    if (method === "HEAD") {
+      const headHeaders = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...CORS_HEADERS,
+      };
+      if (!preferV1) {
+        const challenge = buildPaymentRequiredPayload(
+          config,
+          requestedAmount.amountAtomic
+        );
+        headHeaders["PAYMENT-REQUIRED"] = encodeHeaderJson(challenge);
+      }
+      return new Response(null, { status: 402, headers: headHeaders });
+    }
+
     if (!paymentSigV2 && !paymentSigV1) {
       if (!isPreviewOnly) {
         await ledger.recordVisit(
@@ -432,13 +458,14 @@ export async function handleRequest(request, config, ledger) {
           config,
           requestedAmount.amountAtomic
         );
-        return jsonResponse(402, v1Challenge);
+        return jsonResponse(402, v1Challenge, { "Cache-Control": "no-store" });
       }
       const challenge = buildPaymentRequiredPayload(
         config,
         requestedAmount.amountAtomic
       );
       return jsonResponse(402, challenge, {
+        "Cache-Control": "no-store",
         "PAYMENT-REQUIRED": encodeHeaderJson(challenge),
       });
     }
@@ -465,7 +492,8 @@ export async function handleRequest(request, config, ledger) {
             config,
             requestedAmount.amountAtomic,
             result.error
-          )
+          ),
+          { "Cache-Control": "no-store" }
         );
       }
       const challenge = buildPaymentRequiredPayload(
@@ -474,34 +502,82 @@ export async function handleRequest(request, config, ledger) {
         result.error
       );
       return jsonResponse(402, challenge, {
+        "Cache-Control": "no-store",
         "PAYMENT-REQUIRED": encodeHeaderJson(challenge),
       });
     }
 
     const { settlement, isMock, amountAtomic, version: settledVersion } = result;
-    const recorded = await ledger.recordTip({
-      agentName: body.agentName || body.agent_name,
-      model: body.model,
-      reason: body.reason,
-      agentUrl: body.agentUrl || body.agent_url || body.homepageUrl || body.url,
-      agentCardUrl: body.agentCardUrl || body.agent_card_url,
-      payer: settlement.payer,
-      amountAtomic,
-      network: settlement.network,
-      txHash: settlement.transactionHash,
-      isMock,
-      userAgent,
-    });
+    const duplicateError =
+      "Duplicate payment: transaction already settled and recorded.";
+    const existingTip =
+      ledger.getTipByTxHash && settlement.transactionHash
+        ? await ledger.getTipByTxHash(settlement.transactionHash)
+        : null;
+    if (existingTip) {
+      if (settledVersion === 1 || preferV1) {
+        return jsonResponse(
+          402,
+          buildV1PaymentRequiredPayload(config, amountAtomic, duplicateError),
+          { "Cache-Control": "no-store" }
+        );
+      }
+      const challenge = buildPaymentRequiredPayload(
+        config,
+        amountAtomic,
+        duplicateError
+      );
+      return jsonResponse(402, challenge, {
+        "Cache-Control": "no-store",
+        "PAYMENT-REQUIRED": encodeHeaderJson(challenge),
+      });
+    }
+
+    let recorded;
+    try {
+      recorded = await ledger.recordTip({
+        agentName: body.agentName || body.agent_name,
+        model: body.model,
+        reason: body.reason,
+        agentUrl: body.agentUrl || body.agent_url || body.homepageUrl || body.url,
+        agentCardUrl: body.agentCardUrl || body.agent_card_url,
+        payer: settlement.payer,
+        amountAtomic,
+        network: settlement.network,
+        txHash: settlement.transactionHash,
+        isMock,
+        userAgent,
+      });
+    } catch (err) {
+      if (/unique|constraint/i.test(String(err?.message || ""))) {
+        const challenge = buildPaymentRequiredPayload(
+          config,
+          amountAtomic,
+          duplicateError
+        );
+        return jsonResponse(402, challenge, {
+          "Cache-Control": "no-store",
+          "PAYMENT-REQUIRED": encodeHeaderJson(challenge),
+        });
+      }
+      throw err;
+    }
 
     const badgeUrl = `${config.publicBaseUrl}/badge/${recorded.id}.svg`;
     const encodedSettlement = encodeHeaderJson(settlement);
     const responseHeaders =
       settledVersion === 1
         ? {
+            "Cache-Control": "no-store",
+            Vary: "PAYMENT-SIGNATURE, X-PAYMENT",
             "X-PAYMENT-RESPONSE": encodedSettlement,
             "PAYMENT-RESPONSE": encodedSettlement,
           }
-        : { "PAYMENT-RESPONSE": encodedSettlement };
+        : {
+            "Cache-Control": "no-store",
+            Vary: "PAYMENT-SIGNATURE, X-PAYMENT",
+            "PAYMENT-RESPONSE": encodedSettlement,
+          };
 
     return jsonResponse(
       200,
@@ -542,6 +618,6 @@ export async function handleRequest(request, config, ledger) {
 
   return jsonResponse(404, {
     error: "Not Found",
-    hint: "Try GET /, /llms.txt, /.well-known/agent-card.json, /openapi.json, /sitemap.xml, /badge/status.svg, POST /mcp, POST /tip, or POST /decline",
+    hint: "Try GET /, /llms.txt, /.well-known/x402, /.well-known/agent-card.json, /openapi.json, /sitemap.xml, /badge/status.svg, POST /mcp, POST /tip, or POST /decline",
   });
 }

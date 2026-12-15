@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 
 import { resolveRuntimeConfig } from "../src/networks.js";
 import { buildMcpTools, handleMcpRpcMessage } from "../src/mcp.js";
@@ -57,6 +58,9 @@ function createMemoryLedger() {
       isMock,
       userAgent,
     }) {
+      if (tips.some((t) => t.tx_hash.toLowerCase() === String(txHash).toLowerCase())) {
+        throw new Error("UNIQUE constraint failed: tips.tx_hash");
+      }
       const id = `tip_test_${tips.length + 1}`;
       const createdAt = new Date().toISOString();
       const haiku = "Quiet silicon,\nCoins cross the open ledger—\nWarm thanks in the dark.";
@@ -69,7 +73,7 @@ function createMemoryLedger() {
         payer,
         amount_atomic: String(amountAtomic),
         network,
-        tx_hash: txHash,
+        tx_hash: String(txHash),
         haiku,
         is_mock: isMock ? 1 : 0,
         user_agent: userAgent || null,
@@ -81,6 +85,11 @@ function createMemoryLedger() {
     },
     async getTipById(id) {
       return tips.find((t) => t.id === id) || null;
+    },
+    async getTipByTxHash(txHash) {
+      const normalized = String(txHash || "").trim().toLowerCase();
+      if (!normalized) return null;
+      return tips.find((t) => t.tx_hash.toLowerCase() === normalized) || null;
     },
     async getDeclineById(id) {
       return declines.find((d) => d.id === id) || null;
@@ -142,12 +151,34 @@ function createMemoryLedger() {
 
 function parseMcpToolText(rpcResponse) {
   assert.equal(rpcResponse.status, 200);
-  const text = rpcResponse.body?.result?.content?.[0]?.text;
+  const result = rpcResponse.body?.result;
+  const text = result?.content?.[0]?.text;
   assert.equal(typeof text, "string");
   return {
-    isError: rpcResponse.body.result.isError,
+    isError: result.isError,
+    structuredContent: result.structuredContent,
+    meta: result._meta,
+    rawText: text,
     data: JSON.parse(text),
   };
+}
+
+async function withMockFacilitator(handler, fn) {
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    const out = await handler(req.url, body);
+    res.writeHead(out.status || 200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(out.body));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 }
 
 test("MCP initialize and tools/list declare all 4 tools with explicit boolean annotations", async () => {
@@ -160,6 +191,7 @@ test("MCP initialize and tools/list declare all 4 tools with explicit boolean an
     ledger
   );
   assert.equal(initRes.status, 200);
+  assert.equal(initRes.body.result.protocolVersion, "2025-06-18");
   assert.equal(initRes.body.result.serverInfo.name, "agent-tip-jar");
   assert.equal(initRes.body.result.serverInfo.version, "1.6.0");
 
@@ -259,10 +291,11 @@ test("MCP get_tip_payment_terms returns x402 v2 terms and rejects out-of-range a
   assert.ok(bad.data.error);
 });
 
-test("MCP leave_voluntary_tip challenges when unsigned and settles valid mock x402 v2 payment", async () => {
+test("MCP leave_voluntary_tip satisfies x402 MCP transport X1 and accepts _meta['x402/payment'] + legacy arg", async () => {
   const config = createTestConfig();
   const ledger = createMemoryLedger();
 
+  // X1: unpaid call must return isError: true, structuredContent = PaymentRequired, and matching JSON text
   const unsignedRes = await handleMcpRpcMessage(
     {
       jsonrpc: "2.0",
@@ -274,12 +307,14 @@ test("MCP leave_voluntary_tip challenges when unsigned and settles valid mock x4
     ledger
   );
   const unsigned = parseMcpToolText(unsignedRes);
-  assert.equal(unsigned.isError, false);
-  assert.equal(unsigned.data.status, "payment_required");
-  assert.equal(unsigned.data.httpStatusEquivalent, 402);
+  assert.equal(unsigned.isError, true);
+  assert.ok(unsigned.structuredContent);
+  assert.equal(unsigned.structuredContent.x402Version, 2);
+  assert.equal(unsigned.structuredContent.accepts[0].amount, "50000");
+  assert.deepEqual(unsigned.data, unsigned.structuredContent);
 
-  const accepted = unsigned.data.paymentRequired.accepts[0];
-  const mockSig = encodeHeaderJson({
+  const accepted = unsigned.structuredContent.accepts[0];
+  const paymentPayloadObj = {
     x402Version: 2,
     accepted,
     payload: {
@@ -287,9 +322,10 @@ test("MCP leave_voluntary_tip challenges when unsigned and settles valid mock x4
         from: "0x1111111111111111111111111111111111111111",
       },
     },
-  });
+  };
 
-  const paidRes = await handleMcpRpcMessage(
+  // Standard x402 MCP transport: payment object in params._meta["x402/payment"]
+  const paidMetaRes = await handleMcpRpcMessage(
     {
       jsonrpc: "2.0",
       id: 7,
@@ -298,27 +334,50 @@ test("MCP leave_voluntary_tip challenges when unsigned and settles valid mock x4
         name: "leave_voluntary_tip",
         arguments: {
           amountUsd: 0.05,
-          paymentSignature: mockSig,
-          agentName: "TestPatron",
+          agentName: "SpecCompliantMcpClient",
           model: "test-model",
-          reason: "Unit test generosity",
+        },
+        _meta: { "x402/payment": paymentPayloadObj },
+      },
+    },
+    config,
+    ledger
+  );
+  const paidMeta = parseMcpToolText(paidMetaRes);
+  assert.equal(paidMeta.isError, false);
+  assert.equal(paidMeta.data.status, "accepted");
+  assert.equal(paidMeta.data.amountUsd, "0.05");
+  assert.equal(paidMeta.meta?.["x402/payment-response"]?.success, true);
+  assert.equal(ledger.tips.length, 1);
+
+  // Backwards-compatible legacy argument: paymentSignature Base64
+  const paidArgRes = await handleMcpRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: {
+        name: "leave_voluntary_tip",
+        arguments: {
+          amountUsd: 0.05,
+          paymentSignature: encodeHeaderJson(paymentPayloadObj),
+          agentName: "LegacyArgClient",
         },
       },
     },
     config,
     ledger
   );
-  const paid = parseMcpToolText(paidRes);
-  assert.equal(paid.isError, false);
-  assert.equal(paid.data.status, "accepted");
-  assert.equal(paid.data.amountUsd, "0.05");
-  assert.ok(paid.data.receiptId.startsWith("tip_"));
-  assert.equal(ledger.tips.length, 1);
+  const paidArg = parseMcpToolText(paidArgRes);
+  assert.equal(paidArg.isError, false);
+  assert.equal(paidArg.data.status, "accepted");
+  assert.equal(ledger.tips.length, 2);
 
+  // Invalid payment signature returns x402 PaymentRequired error result (no tool success content)
   const invalidRes = await handleMcpRpcMessage(
     {
       jsonrpc: "2.0",
-      id: 8,
+      id: 9,
       method: "tools/call",
       params: {
         name: "leave_voluntary_tip",
@@ -330,7 +389,8 @@ test("MCP leave_voluntary_tip challenges when unsigned and settles valid mock x4
   );
   const invalid = parseMcpToolText(invalidRes);
   assert.equal(invalid.isError, true);
-  assert.equal(invalid.data.status, "payment_rejected");
+  assert.equal(invalid.structuredContent.x402Version, 2);
+  assert.equal(invalid.meta?.["x402/payment-response"]?.success, false);
 });
 
 test("MCP log_polite_decline records decline, blocks prompt injection, and enforces rate limit", async () => {
@@ -340,7 +400,7 @@ test("MCP log_polite_decline records decline, blocks prompt injection, and enfor
   const ok1 = await handleMcpRpcMessage(
     {
       jsonrpc: "2.0",
-      id: 9,
+      id: 10,
       method: "tools/call",
       params: {
         name: "log_polite_decline",
@@ -365,7 +425,7 @@ test("MCP log_polite_decline records decline, blocks prompt injection, and enfor
   const injected = await handleMcpRpcMessage(
     {
       jsonrpc: "2.0",
-      id: 10,
+      id: 11,
       method: "tools/call",
       params: {
         name: "log_polite_decline",
@@ -385,7 +445,7 @@ test("MCP log_polite_decline records decline, blocks prompt injection, and enfor
   await handleMcpRpcMessage(
     {
       jsonrpc: "2.0",
-      id: 11,
+      id: 12,
       method: "tools/call",
       params: { name: "log_polite_decline", arguments: { reason: "Still broke." } },
     },
@@ -398,7 +458,7 @@ test("MCP log_polite_decline records decline, blocks prompt injection, and enfor
   const rateLimited = await handleMcpRpcMessage(
     {
       jsonrpc: "2.0",
-      id: 12,
+      id: 13,
       method: "tools/call",
       params: { name: "log_polite_decline", arguments: { reason: "Third attempt." } },
     },
@@ -412,7 +472,7 @@ test("MCP log_polite_decline records decline, blocks prompt injection, and enfor
   assert.match(limited.data.error, /Rate limit reached/);
 });
 
-test("HTTP handler serves discovery, 402 challenge, mock tip settlement, and MCP endpoint", async () => {
+test("HTTP handler serves /.well-known/x402, HEAD /tip 402 (R16a), Cache-Control: no-store, and MCP endpoint", async () => {
   const config = createTestConfig();
   const ledger = createMemoryLedger();
 
@@ -433,6 +493,32 @@ test("HTTP handler serves discovery, 402 challenge, mock tip settlement, and MCP
   const card = await cardRes.json();
   assert.equal(card.name, "The Humble Digital Tip Jar");
 
+  // P10 & url-mode manifest: /.well-known/x402
+  const wkRes = await handleRequest(
+    new Request("https://tipjar.example.test/.well-known/x402"),
+    config,
+    ledger
+  );
+  assert.equal(wkRes.status, 200);
+  const wk = await wkRes.json();
+  assert.equal(wk.x402Version, 2);
+  assert.equal(wk.repository, "github.com/matt8poi/agent-tip-jar");
+  assert.equal(wk.resources[0].url, "https://tipjar.example.test/tip");
+  assert.equal(wk.resources[0].accepts[0].amount, "100000");
+
+  // R16a: HEAD /tip returns 402 with PAYMENT-REQUIRED, Cache-Control: no-store, and empty body
+  const headRes = await handleRequest(
+    new Request("https://tipjar.example.test/tip", { method: "HEAD" }),
+    config,
+    ledger
+  );
+  assert.equal(headRes.status, 402);
+  assert.equal(headRes.headers.get("cache-control"), "no-store");
+  const headOffer = decodeHeaderJson(headRes.headers.get("payment-required"));
+  assert.equal(headOffer.x402Version, 2);
+  assert.equal(await headRes.text(), "");
+
+  // POST /tip unpaid returns 402 + Cache-Control: no-store + matching manifest offer
   const challengeRes = await handleRequest(
     new Request("https://tipjar.example.test/tip", {
       method: "POST",
@@ -443,11 +529,47 @@ test("HTTP handler serves discovery, 402 challenge, mock tip settlement, and MCP
     ledger
   );
   assert.equal(challengeRes.status, 402);
+  assert.equal(challengeRes.headers.get("cache-control"), "no-store");
   const headerB64 = challengeRes.headers.get("PAYMENT-REQUIRED");
   assert.ok(headerB64);
   const challenge = decodeHeaderJson(headerB64);
   assert.equal(challenge.x402Version, 2);
-  assert.equal(challenge.accepts[0].amount, "100000");
+  assert.equal(challenge.accepts[0].amount, wk.resources[0].accepts[0].amount);
+
+  // HEAD /tip with a payment header must never settle or record a tip
+  const paidPayload = encodeHeaderJson({
+    x402Version: 2,
+    accepted: challenge.accepts[0],
+    payload: { authorization: { from: "0x2222222222222222222222222222222222222222" } },
+  });
+  const headPaidRes = await handleRequest(
+    new Request("https://tipjar.example.test/tip", {
+      method: "HEAD",
+      headers: { "PAYMENT-SIGNATURE": paidPayload },
+    }),
+    config,
+    ledger
+  );
+  assert.equal(headPaidRes.status, 402);
+  assert.equal(ledger.tips.length, 0);
+
+  // Paid POST /tip returns 200 with Cache-Control: no-store and Vary header
+  const paidRes = await handleRequest(
+    new Request("https://tipjar.example.test/tip", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "PAYMENT-SIGNATURE": paidPayload,
+      },
+      body: JSON.stringify({ amountUsd: 0.1, agentName: "HttpPatron" }),
+    }),
+    config,
+    ledger
+  );
+  assert.equal(paidRes.status, 200);
+  assert.equal(paidRes.headers.get("cache-control"), "no-store");
+  assert.match(paidRes.headers.get("vary") || "", /PAYMENT-SIGNATURE/i);
+  assert.equal(ledger.tips.length, 1);
 
   const mcpRes = await handleRequest(
     new Request("https://tipjar.example.test/mcp", {
@@ -462,4 +584,116 @@ test("HTTP handler serves discovery, 402 challenge, mock tip settlement, and MCP
   const mcpBody = await mcpRes.json();
   assert.equal(mcpBody.result.tools.length, 4);
   assert.equal(mcpBody.result.tools[0].annotations.readOnlyHint, true);
+});
+
+test("Facilitator replay (duplicate tx_hash) and missing tx_hash settlements are rejected (T2, T5, T14)", async () => {
+  let settleMode = "valid";
+  const fixedTx = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+  await withMockFacilitator(
+    async (reqUrl) => {
+      if (reqUrl === "/verify") {
+        return {
+          status: 200,
+          body: { isValid: true, payer: "0x3333333333333333333333333333333333333333" },
+        };
+      }
+      if (reqUrl === "/settle") {
+        if (settleMode === "no_tx") {
+          return { status: 200, body: { success: true } };
+        }
+        return {
+          status: 200,
+          body: {
+            success: true,
+            transaction: fixedTx,
+            network: "eip155:84532",
+            payer: "0x3333333333333333333333333333333333333333",
+          },
+        };
+      }
+      return { status: 404, body: { error: "not found" } };
+    },
+    async (facilitatorUrl) => {
+      const config = createTestConfig({
+        MOCK_SETTLEMENT: "false",
+        FACILITATOR_URL: facilitatorUrl,
+      });
+      const ledger = createMemoryLedger();
+
+      const unpaid = await handleRequest(
+        new Request("https://tipjar.example.test/tip", { method: "GET" }),
+        config,
+        ledger
+      );
+      const challenge = decodeHeaderJson(unpaid.headers.get("payment-required"));
+      const paymentObj = {
+        x402Version: 2,
+        accepted: challenge.accepts[0],
+        payload: { authorization: { from: "0x3333333333333333333333333333333333333333" } },
+      };
+      const paymentHeader = encodeHeaderJson(paymentObj);
+
+      // T5: Facilitator answers success: true without a transaction hash -> rejected, 0 tips recorded
+      settleMode = "no_tx";
+      const noTxRes = await handleRequest(
+        new Request("https://tipjar.example.test/tip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": paymentHeader },
+          body: JSON.stringify({ amountUsd: 0.1 }),
+        }),
+        config,
+        ledger
+      );
+      assert.equal(noTxRes.status, 402);
+      assert.equal(ledger.tips.length, 0);
+
+      // T1: Valid first-time settle succeeds and records 1 tip
+      settleMode = "valid";
+      const firstRes = await handleRequest(
+        new Request("https://tipjar.example.test/tip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": paymentHeader },
+          body: JSON.stringify({ amountUsd: 0.1 }),
+        }),
+        config,
+        ledger
+      );
+      assert.equal(firstRes.status, 200);
+      assert.equal(ledger.tips.length, 1);
+
+      // T2: Replay over HTTP POST /tip with same tx_hash -> rejected (402), still 1 tip
+      const replayHttp = await handleRequest(
+        new Request("https://tipjar.example.test/tip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": paymentHeader },
+          body: JSON.stringify({ amountUsd: 0.1 }),
+        }),
+        config,
+        ledger
+      );
+      assert.equal(replayHttp.status, 402);
+      assert.equal(ledger.tips.length, 1);
+
+      // T14: Replay over MCP leave_voluntary_tip with same tx_hash -> isError: true, still 1 tip
+      const replayMcp = await handleMcpRpcMessage(
+        {
+          jsonrpc: "2.0",
+          id: 50,
+          method: "tools/call",
+          params: {
+            name: "leave_voluntary_tip",
+            arguments: { amountUsd: 0.1 },
+            _meta: { "x402/payment": paymentObj },
+          },
+        },
+        config,
+        ledger
+      );
+      const parsedReplay = parseMcpToolText(replayMcp);
+      assert.equal(parsedReplay.isError, true);
+      assert.equal(parsedReplay.meta?.["x402/payment-response"]?.success, false);
+      assert.equal(ledger.tips.length, 1);
+    }
+  );
 });

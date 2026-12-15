@@ -128,6 +128,17 @@ export class D1Ledger {
     return row || null;
   }
 
+  async getTipByTxHash(txHash) {
+    if (!txHash || typeof txHash !== "string") return null;
+    const normalized = txHash.trim();
+    if (!normalized) return null;
+    const row = await this.db
+      .prepare("SELECT * FROM tips WHERE LOWER(tx_hash) = LOWER(?) LIMIT 1")
+      .bind(normalized)
+      .first();
+    return row || null;
+  }
+
   async getDeclineById(id) {
     if (!id || typeof id !== "string") return null;
     const row = await this.db
