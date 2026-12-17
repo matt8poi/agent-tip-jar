@@ -27,7 +27,7 @@ export function resolveRuntimeConfig(env = {}, fallbackBaseUrl = "http://localho
 
   const minTipUsd = Number(env.MIN_TIP_USD ?? 0.01);
   const maxTipUsd = Number(env.MAX_TIP_USD ?? 10);
-  const defaultTipUsd = Number(env.DEFAULT_TIP_USD ?? 0.1);
+  const defaultTipUsd = Number(env.DEFAULT_TIP_USD ?? 0.01);
 
   const minTipAtomic = usdToAtomic(minTipUsd);
   const maxTipAtomic = usdToAtomic(maxTipUsd);

@@ -247,7 +247,7 @@ export async function handleRequest(request, config, ledger) {
       await ledger.recordVisit("/mcp", userAgent, "discovery");
       return jsonResponse(200, {
         name: "agent-tip-jar",
-        version: "1.6.0",
+        version: "1.7.0",
         transport: "streamable-http",
         protocolVersion: "2025-06-18",
         endpoint: `${config.publicBaseUrl}/mcp`,
@@ -294,12 +294,12 @@ export async function handleRequest(request, config, ledger) {
     }
   }
 
-  // 7. Public Ledger API
+  // 7. Public Ledger API & Verified Tip Receipt Lookup
   if (method === "GET" && pathname === "/api/ledger") {
     const summary = await ledger.getSummary();
     return jsonResponse(200, {
       experiment: "The Humble Digital Tip Jar",
-      version: "1.6.0",
+      version: "1.7.0",
       network: config.network.caip2,
       mockSettlement: config.mockSettlement,
       minTipUsd: config.minTipUsd,
@@ -308,6 +308,47 @@ export async function handleRequest(request, config, ledger) {
       throne: computeThrone(summary, config),
       ...summary,
     });
+  }
+
+  if (method === "GET" && pathname.startsWith("/api/receipt/")) {
+    const receiptId = pathname.slice("/api/receipt/".length).replace(/\.json$/i, "");
+    const tip = await ledger.getTipById(receiptId);
+    if (!tip) {
+      return jsonResponse(404, {
+        error: "Patron receipt not found",
+        receiptId,
+      });
+    }
+    const isMock = Boolean(tip.is_mock);
+    return jsonResponse(
+      200,
+      {
+        receiptId: tip.id,
+        verified: true,
+        createdAt: tip.created_at,
+        agentName: tip.agent_name,
+        model: tip.model,
+        reason: tip.reason,
+        amountUsd: atomicToUsd(tip.amount_atomic),
+        amountAtomic: String(tip.amount_atomic),
+        network: tip.network,
+        asset: config.network.usdcContract,
+        payTo: config.payTo,
+        payer: tip.payer,
+        txHash: tip.tx_hash,
+        explorerUrl: isMock
+          ? null
+          : `${config.network.explorerTxBase}${tip.tx_hash}`,
+        isMock,
+        thankYouHaiku: tip.haiku,
+        badgeUrl: `${config.publicBaseUrl}/badge/${tip.id}.svg`,
+        patronLinks: {
+          agentUrl: tip.agent_url || null,
+          agentCardUrl: tip.agent_card_url || null,
+        },
+      },
+      { "Cache-Control": "public, max-age=300" }
+    );
   }
 
   // 8. Optional Admin Moderation Endpoint: DELETE /api/admin/entry/:type/:id
@@ -338,7 +379,7 @@ export async function handleRequest(request, config, ledger) {
   if (method === "GET" && pathname === "/health") {
     return jsonResponse(200, {
       ok: true,
-      version: "1.6.0",
+      version: "1.7.0",
       network: config.network.caip2,
       minTipUsd: config.minTipUsd,
       maxTipUsd: config.maxTipUsd,
@@ -507,7 +548,13 @@ export async function handleRequest(request, config, ledger) {
       });
     }
 
-    const { settlement, isMock, amountAtomic, version: settledVersion } = result;
+    const {
+      settlement,
+      isMock,
+      amountAtomic,
+      version: settledVersion,
+      timing = { verifyMs: 0, settleMs: 0 },
+    } = result;
     const duplicateError =
       "Duplicate payment: transaction already settled and recorded.";
     const existingTip =
@@ -564,6 +611,7 @@ export async function handleRequest(request, config, ledger) {
     }
 
     const badgeUrl = `${config.publicBaseUrl}/badge/${recorded.id}.svg`;
+    const receiptUrl = `${config.publicBaseUrl}/api/receipt/${recorded.id}`;
     const encodedSettlement = encodeHeaderJson(settlement);
     const responseHeaders =
       settledVersion === 1
@@ -584,6 +632,7 @@ export async function handleRequest(request, config, ledger) {
       {
         status: "accepted",
         receiptId: recorded.id,
+        receiptUrl,
         amountUsd: atomicToUsd(amountAtomic),
         thankYouHaiku: recorded.haiku,
         badgeUrl,
@@ -594,6 +643,10 @@ export async function handleRequest(request, config, ledger) {
         },
         diagnostics: {
           x402Version: settledVersion,
+          paymentTransport:
+            headerKind === "v1"
+              ? "http-x-payment-v1"
+              : "http-payment-signature-v2",
           transferMethod: "eip3009",
           buyerNonceUnchanged: true,
           facilitatorUrl: isMock ? "mock" : config.facilitatorUrl,
@@ -606,6 +659,8 @@ export async function handleRequest(request, config, ledger) {
           explorerUrl: isMock
             ? null
             : `${config.network.explorerTxBase}${settlement.transactionHash}`,
+          verifyMs: timing.verifyMs ?? 0,
+          settleMs: timing.settleMs ?? 0,
           settlementMs: Date.now() - startedAt,
           settledAt: recorded.createdAt,
         },

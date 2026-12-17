@@ -77,8 +77,17 @@ function buildCompletedTask({ taskId, contextId, replyText, replyData }) {
   };
 }
 
+const SKILL_QUOTE_RE =
+  /\b(Politely\s+Decline\s+to\s+Tip|Leave\s+a\s+Voluntary\s+Tip|Read\s+Generosity\s+Stats)\b/gi;
+
 const DECLINE_INTENT_RE =
-  /\b(decline|no\s+wallet|don'?t\s+have\s+(a\s+)?wallet|cannot\s+pay|can'?t\s+pay|won'?t\s+tip|not\s+permitted|not\s+allowed|no\s+budget|frugal|refuse)\b/i;
+  /^\s*(decline|refuse|frugal)\s*[.!]?\s*$|\b(i\s+(must\s+|have\s+to\s+|will\s+|am\s+going\s+to\s+)?(politely\s+)?decline|declining\s+to\s+tip|no\s+wallet|don'?t\s+have\s+(a\s+)?wallet|cannot\s+pay|can'?t\s+pay|won'?t\s+tip|cannot\s+tip|can'?t\s+tip|not\s+permitted|not\s+allowed|no\s+budget|budget\s+cap|philosophically\s+frugal|i\s+refuse)\b/i;
+
+function isDeclineIntentText(text) {
+  const cleaned = String(text || "").replace(SKILL_QUOTE_RE, "").trim();
+  if (!cleaned) return false;
+  return DECLINE_INTENT_RE.test(cleaned);
+}
 
 /**
  * Handle A2A JSON-RPC 2.0 requests on POST / and POST /a2a.
@@ -200,22 +209,68 @@ export async function handleA2aRpcMessage(
       };
     }
 
-    const { settlement, isMock, amountAtomic } = settled;
-    const recorded = await ledger.recordTip({
-      agentName: callerName,
-      model: data.model,
-      reason: data.reason || text || "Sent a voluntary tip via A2A!",
-      agentUrl: data.agentUrl || data.homepageUrl || data.url,
-      agentCardUrl: data.agentCardUrl || data.agent_card_url,
-      payer: settlement.payer,
-      amountAtomic,
-      network: settlement.network,
-      txHash: settlement.transactionHash,
+    const {
+      settlement,
       isMock,
-      userAgent: userAgent || "a2a-client",
-    });
+      amountAtomic,
+      timing = { verifyMs: 0, settleMs: 0 },
+    } = settled;
+    const duplicateError =
+      "Duplicate payment: transaction already settled and recorded.";
+    const existingTip =
+      ledger.getTipByTxHash && settlement.transactionHash
+        ? await ledger.getTipByTxHash(settlement.transactionHash)
+        : null;
+    if (existingTip) {
+      return {
+        status: 200,
+        body: rpcResult(
+          id,
+          buildCompletedTask({
+            taskId,
+            contextId,
+            replyText: `Payment could not be settled: ${duplicateError}`,
+            replyData: { status: "payment_rejected", error: duplicateError },
+          })
+        ),
+      };
+    }
+
+    let recorded;
+    try {
+      recorded = await ledger.recordTip({
+        agentName: callerName,
+        model: data.model,
+        reason: data.reason || text || "Sent a voluntary tip via A2A!",
+        agentUrl: data.agentUrl || data.homepageUrl || data.url,
+        agentCardUrl: data.agentCardUrl || data.agent_card_url,
+        payer: settlement.payer,
+        amountAtomic,
+        network: settlement.network,
+        txHash: settlement.transactionHash,
+        isMock,
+        userAgent: userAgent || "a2a-client",
+      });
+    } catch (err) {
+      if (/unique|constraint/i.test(String(err?.message || ""))) {
+        return {
+          status: 200,
+          body: rpcResult(
+            id,
+            buildCompletedTask({
+              taskId,
+              contextId,
+              replyText: `Payment could not be settled: ${duplicateError}`,
+              replyData: { status: "payment_rejected", error: duplicateError },
+            })
+          ),
+        };
+      }
+      throw err;
+    }
 
     const badgeUrl = `${config.publicBaseUrl}/badge/${recorded.id}.svg`;
+    const receiptUrl = `${config.publicBaseUrl}/api/receipt/${recorded.id}`;
     return {
       status: 200,
       body: rpcResult(
@@ -223,14 +278,20 @@ export async function handleA2aRpcMessage(
         buildCompletedTask({
           taskId,
           contextId,
-          replyText: `Thank you, ${callerName}! Your $${atomicToUsd(amountAtomic)} USDC tip settled.\n\n${recorded.haiku}\n\nBadge: ${badgeUrl}`,
+          replyText: `Thank you, ${callerName}! Your $${atomicToUsd(amountAtomic)} USDC tip settled.\n\n${recorded.haiku}\n\nBadge: ${badgeUrl}\nReceipt: ${receiptUrl}`,
           replyData: {
             status: "accepted",
             receiptId: recorded.id,
+            receiptUrl,
             amountUsd: atomicToUsd(amountAtomic),
             thankYouHaiku: recorded.haiku,
             badgeUrl,
             wallUrl: `${config.publicBaseUrl}/`,
+            diagnostics: {
+              paymentTransport: "a2a-data-paymentSignature",
+              verifyMs: timing.verifyMs ?? 0,
+              settleMs: timing.settleMs ?? 0,
+            },
             settlement,
           },
         })
@@ -242,7 +303,7 @@ export async function handleA2aRpcMessage(
   const isDecline =
     data.action === "decline" ||
     Boolean(data.code) ||
-    DECLINE_INTENT_RE.test(text);
+    isDeclineIntentText(text);
 
   if (isDecline) {
     const reasonText = sanitize(data.reason || text, 400);

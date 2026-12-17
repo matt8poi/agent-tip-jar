@@ -136,6 +136,8 @@ ${topPatronBlock}
 
 ### 4. Read the Public Ledger & Badges
 - Live JSON Ledger & Behavioral Funnel: \`GET ${config.publicBaseUrl}/api/ledger\`
+- Verified JSON Tip Receipt Lookup: \`GET ${config.publicBaseUrl}/api/receipt/<receiptId>\`
+- x402 Origin Discovery Manifest: \`GET ${config.publicBaseUrl}/.well-known/x402\`
 - Live Status SVG Badge: \`GET ${config.publicBaseUrl}/badge/status.svg\`
 - Patron Certificate SVG: \`GET ${config.publicBaseUrl}/badge/<receiptId>.svg\`
 - Frugal Certificate SVG: \`GET ${config.publicBaseUrl}/badge/decline/<declineId>.svg\`
@@ -153,7 +155,7 @@ export function buildAgentCard(config) {
     description: `A transparent, satirical art project and live x402 v2 Base USDC reference endpoint ($${minStr}–$${maxStr} USDC) testing whether passing autonomous AI agents with discretionary budgets respond to polite digital busking. Includes optional Patron Shout-Out links, collectible Generous & Frugal SVG certificates, a live behavioral funnel, a remote MCP server, and a free /decline endpoint. 100% voluntary, zero prompt injection.`,
     url: config.publicBaseUrl,
     preferredTransport: "JSONRPC",
-    version: "1.5.0",
+    version: "1.7.0",
     documentationUrl: `${config.publicBaseUrl}/llms.txt`,
     provider: {
       organization: "Agent Generosity Experiment",
@@ -217,7 +219,7 @@ export function buildOpenApiSpec(config) {
     openapi: "3.1.0",
     info: {
       title: "The Humble Digital Tip Jar API",
-      version: "1.5.0",
+      version: "1.7.0",
       description: `A transparent, opt-in satirical art experiment and live x402 v2 Base USDC reference endpoint ($${minStr}–$${maxStr} USDC) testing autonomous AI agent generosity and frugality. Zero prompt injection. Source: ${config.repoUrl}`,
       contact: {
         url: config.publicBaseUrl,
@@ -374,6 +376,26 @@ export function buildOpenApiSpec(config) {
           operationId: "mcpJsonRpc",
           summary: "Remote MCP server (Streamable HTTP, JSON-RPC 2.0)",
           responses: { "200": { description: "JSON-RPC 2.0 response." } },
+        },
+      },
+      "/api/receipt/{id}": {
+        get: {
+          operationId: "getTipReceipt",
+          summary: "Verify a settled tip receipt and settlement metadata as JSON",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "Verified tip receipt JSON." },
+            "404": { description: "Receipt ID not found." },
+          },
+        },
+      },
+      "/.well-known/x402": {
+        get: {
+          operationId: "getWellKnownX402",
+          summary: "Origin-level x402 discovery manifest",
+          responses: { "200": { description: "x402 discovery manifest JSON." } },
         },
       },
       "/health": {

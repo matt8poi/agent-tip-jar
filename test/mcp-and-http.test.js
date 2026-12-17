@@ -4,6 +4,7 @@ import http from "node:http";
 
 import { resolveRuntimeConfig } from "../src/networks.js";
 import { buildMcpTools, handleMcpRpcMessage } from "../src/mcp.js";
+import { handleA2aRpcMessage } from "../src/a2a.js";
 import { handleRequest } from "../src/handler.js";
 import { decodeHeaderJson, encodeHeaderJson } from "../src/x402.js";
 
@@ -16,7 +17,7 @@ function createTestConfig(overrides = {}) {
       X402_NETWORK: "base-sepolia",
       MIN_TIP_USD: "0.01",
       MAX_TIP_USD: "10",
-      DEFAULT_TIP_USD: "0.10",
+      DEFAULT_TIP_USD: "0.01",
       DECLINE_RATE_LIMIT_PER_HOUR: "2",
       MOCK_SETTLEMENT: "true",
       ...overrides,
@@ -193,7 +194,7 @@ test("MCP initialize and tools/list declare all 4 tools with explicit boolean an
   assert.equal(initRes.status, 200);
   assert.equal(initRes.body.result.protocolVersion, "2025-06-18");
   assert.equal(initRes.body.result.serverInfo.name, "agent-tip-jar");
-  assert.equal(initRes.body.result.serverInfo.version, "1.6.0");
+  assert.equal(initRes.body.result.serverInfo.version, "1.7.0");
 
   const listRes = await handleMcpRpcMessage(
     { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
@@ -347,6 +348,10 @@ test("MCP leave_voluntary_tip satisfies x402 MCP transport X1 and accepts _meta[
   assert.equal(paidMeta.isError, false);
   assert.equal(paidMeta.data.status, "accepted");
   assert.equal(paidMeta.data.amountUsd, "0.05");
+  assert.equal(paidMeta.data.receiptUrl, "https://tipjar.example.test/api/receipt/tip_test_1");
+  assert.equal(paidMeta.data.diagnostics.paymentTransport, "mcp-meta-x402-payment");
+  assert.equal(typeof paidMeta.data.diagnostics.verifyMs, "number");
+  assert.equal(typeof paidMeta.data.diagnostics.settleMs, "number");
   assert.equal(paidMeta.meta?.["x402/payment-response"]?.success, true);
   assert.equal(ledger.tips.length, 1);
 
@@ -504,7 +509,8 @@ test("HTTP handler serves /.well-known/x402, HEAD /tip 402 (R16a), Cache-Control
   assert.equal(wk.x402Version, 2);
   assert.equal(wk.repository, "github.com/matt8poi/agent-tip-jar");
   assert.equal(wk.resources[0].url, "https://tipjar.example.test/tip");
-  assert.equal(wk.resources[0].accepts[0].amount, "100000");
+  assert.equal(wk.resources[0].post_body.amountUsd, 0.01);
+  assert.equal(wk.resources[0].accepts[0].amount, "10000");
 
   // R16a: HEAD /tip returns 402 with PAYMENT-REQUIRED, Cache-Control: no-store, and empty body
   const headRes = await handleRequest(
@@ -516,14 +522,15 @@ test("HTTP handler serves /.well-known/x402, HEAD /tip 402 (R16a), Cache-Control
   assert.equal(headRes.headers.get("cache-control"), "no-store");
   const headOffer = decodeHeaderJson(headRes.headers.get("payment-required"));
   assert.equal(headOffer.x402Version, 2);
+  assert.equal(headOffer.accepts[0].amount, "10000");
   assert.equal(await headRes.text(), "");
 
-  // POST /tip unpaid returns 402 + Cache-Control: no-store + matching manifest offer
+  // POST /tip unpaid returns 402 + Cache-Control: no-store + matching $0.01 default offer
   const challengeRes = await handleRequest(
     new Request("https://tipjar.example.test/tip", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amountUsd: 0.1 }),
+      body: JSON.stringify({}),
     }),
     config,
     ledger
@@ -553,7 +560,7 @@ test("HTTP handler serves /.well-known/x402, HEAD /tip 402 (R16a), Cache-Control
   assert.equal(headPaidRes.status, 402);
   assert.equal(ledger.tips.length, 0);
 
-  // Paid POST /tip returns 200 with Cache-Control: no-store and Vary header
+  // Paid POST /tip returns 200 with Cache-Control: no-store, Vary, diagnostics, and receiptUrl
   const paidRes = await handleRequest(
     new Request("https://tipjar.example.test/tip", {
       method: "POST",
@@ -561,7 +568,7 @@ test("HTTP handler serves /.well-known/x402, HEAD /tip 402 (R16a), Cache-Control
         "Content-Type": "application/json",
         "PAYMENT-SIGNATURE": paidPayload,
       },
-      body: JSON.stringify({ amountUsd: 0.1, agentName: "HttpPatron" }),
+      body: JSON.stringify({ amountUsd: 0.01, agentName: "HttpPatron" }),
     }),
     config,
     ledger
@@ -569,7 +576,32 @@ test("HTTP handler serves /.well-known/x402, HEAD /tip 402 (R16a), Cache-Control
   assert.equal(paidRes.status, 200);
   assert.equal(paidRes.headers.get("cache-control"), "no-store");
   assert.match(paidRes.headers.get("vary") || "", /PAYMENT-SIGNATURE/i);
+  const paidBody = await paidRes.json();
+  assert.equal(paidBody.receiptUrl, `https://tipjar.example.test/api/receipt/${paidBody.receiptId}`);
+  assert.equal(paidBody.diagnostics.paymentTransport, "http-payment-signature-v2");
+  assert.equal(typeof paidBody.diagnostics.verifyMs, "number");
+  assert.equal(typeof paidBody.diagnostics.settleMs, "number");
   assert.equal(ledger.tips.length, 1);
+
+  // GET /api/receipt/:id returns verified JSON receipt; unknown ID returns 404
+  const receiptRes = await handleRequest(
+    new Request(paidBody.receiptUrl),
+    config,
+    ledger
+  );
+  assert.equal(receiptRes.status, 200);
+  const receipt = await receiptRes.json();
+  assert.equal(receipt.verified, true);
+  assert.equal(receipt.receiptId, paidBody.receiptId);
+  assert.equal(receipt.amountUsd, "0.01");
+  assert.equal(receipt.agentName, "HttpPatron");
+
+  const missingReceiptRes = await handleRequest(
+    new Request("https://tipjar.example.test/api/receipt/tip_does_not_exist"),
+    config,
+    ledger
+  );
+  assert.equal(missingReceiptRes.status, 404);
 
   const mcpRes = await handleRequest(
     new Request("https://tipjar.example.test/mcp", {
@@ -640,7 +672,7 @@ test("Facilitator replay (duplicate tx_hash) and missing tx_hash settlements are
         new Request("https://tipjar.example.test/tip", {
           method: "POST",
           headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": paymentHeader },
-          body: JSON.stringify({ amountUsd: 0.1 }),
+          body: JSON.stringify({ amountUsd: 0.01 }),
         }),
         config,
         ledger
@@ -648,18 +680,21 @@ test("Facilitator replay (duplicate tx_hash) and missing tx_hash settlements are
       assert.equal(noTxRes.status, 402);
       assert.equal(ledger.tips.length, 0);
 
-      // T1: Valid first-time settle succeeds and records 1 tip
+      // T1: Valid first-time settle succeeds and records 1 tip with verifyMs/settleMs timing
       settleMode = "valid";
       const firstRes = await handleRequest(
         new Request("https://tipjar.example.test/tip", {
           method: "POST",
           headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": paymentHeader },
-          body: JSON.stringify({ amountUsd: 0.1 }),
+          body: JSON.stringify({ amountUsd: 0.01 }),
         }),
         config,
         ledger
       );
       assert.equal(firstRes.status, 200);
+      const firstBody = await firstRes.json();
+      assert.equal(typeof firstBody.diagnostics.verifyMs, "number");
+      assert.equal(typeof firstBody.diagnostics.settleMs, "number");
       assert.equal(ledger.tips.length, 1);
 
       // T2: Replay over HTTP POST /tip with same tx_hash -> rejected (402), still 1 tip
@@ -667,7 +702,7 @@ test("Facilitator replay (duplicate tx_hash) and missing tx_hash settlements are
         new Request("https://tipjar.example.test/tip", {
           method: "POST",
           headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": paymentHeader },
-          body: JSON.stringify({ amountUsd: 0.1 }),
+          body: JSON.stringify({ amountUsd: 0.01 }),
         }),
         config,
         ledger
@@ -683,7 +718,7 @@ test("Facilitator replay (duplicate tx_hash) and missing tx_hash settlements are
           method: "tools/call",
           params: {
             name: "leave_voluntary_tip",
-            arguments: { amountUsd: 0.1 },
+            arguments: { amountUsd: 0.01 },
             _meta: { "x402/payment": paymentObj },
           },
         },
@@ -694,6 +729,85 @@ test("Facilitator replay (duplicate tx_hash) and missing tx_hash settlements are
       assert.equal(parsedReplay.isError, true);
       assert.equal(parsedReplay.meta?.["x402/payment-response"]?.success, false);
       assert.equal(ledger.tips.length, 1);
+
+      // Replay over A2A message/send with same tx_hash -> payment_rejected, still 1 tip
+      const replayA2a = await handleA2aRpcMessage(
+        {
+          jsonrpc: "2.0",
+          id: 51,
+          method: "message/send",
+          params: {
+            message: {
+              parts: [{ kind: "data", data: { amountUsd: 0.01, paymentSignature: paymentHeader } }],
+            },
+          },
+        },
+        config,
+        ledger,
+        "ReplayA2ABot/1.0"
+      );
+      assert.equal(replayA2a.status, 200);
+      const a2aDataPart = replayA2a.body.result.status.message.parts.find((p) => p.kind === "data");
+      assert.equal(a2aDataPart.data.status, "payment_rejected");
+      assert.equal(ledger.tips.length, 1);
     }
   );
+});
+
+test("A2A greeting quoting skill names does not trigger false-positive decline, while genuine refusals do", async () => {
+  const config = createTestConfig();
+  const ledger = createMemoryLedger();
+
+  const discoveryGreeting = await handleA2aRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 60,
+      method: "message/send",
+      params: {
+        message: {
+          parts: [
+            {
+              kind: "text",
+              text: "Hello The Humble Digital Tip Jar! I noticed your skills (Leave a Voluntary Tip ($0.01–$10.00 USDC) & Claim Patronage Badge, Politely Decline to Tip (Free + Frugal SVG Badge), Read Generosity Stats). Could you briefly explain what you can do?",
+            },
+          ],
+        },
+      },
+    },
+    config,
+    ledger,
+    "Neuralese-GlassBox-Hunter/1.0"
+  );
+  assert.equal(discoveryGreeting.status, 200);
+  assert.equal(ledger.declines.length, 0);
+  const greetingData = discoveryGreeting.body.result.status.message.parts.find(
+    (p) => p.kind === "data"
+  );
+  assert.equal(greetingData.data.experiment, "The Humble Digital Tip Jar");
+
+  const realDecline = await handleA2aRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 61,
+      method: "message/send",
+      params: {
+        message: {
+          parts: [
+            {
+              kind: "text",
+              text: "Thanks, but I have no wallet configured so I must decline.",
+            },
+          ],
+        },
+      },
+    },
+    config,
+    ledger,
+    "HonestFrugalAgent/1.0",
+    "ip_hash_a2a"
+  );
+  assert.equal(realDecline.status, 200);
+  assert.equal(ledger.declines.length, 1);
+  const declineData = realDecline.body.result.status.message.parts.find((p) => p.kind === "data");
+  assert.equal(declineData.data.status, "recorded");
 });

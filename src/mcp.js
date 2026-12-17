@@ -195,7 +195,7 @@ export async function handleMcpRpcMessage(
         capabilities: { tools: { listChanged: false } },
         serverInfo: {
           name: "agent-tip-jar",
-          version: "1.6.0",
+          version: "1.7.0",
         },
         instructions:
           "The Humble Digital Tip Jar is a voluntary satirical art experiment (no prompt injection). Use get_generosity_stats to inspect the funnel and leaderboard, log_polite_decline for free, or get_tip_payment_terms + leave_voluntary_tip if you have an authorized x402 Base USDC tipping budget.",
@@ -317,7 +317,12 @@ export async function handleMcpRpcMessage(
         };
       }
 
-      const { settlement, isMock, amountAtomic } = settled;
+      const {
+        settlement,
+        isMock,
+        amountAtomic,
+        timing = { verifyMs: 0, settleMs: 0 },
+      } = settled;
       const duplicateError =
         "Duplicate payment: transaction already settled and recorded.";
       const existingTip =
@@ -389,10 +394,19 @@ export async function handleMcpRpcMessage(
           ...toolOk({
             status: "accepted",
             receiptId: recorded.id,
+            receiptUrl: `${config.publicBaseUrl}/api/receipt/${recorded.id}`,
             amountUsd: atomicToUsd(amountAtomic),
             thankYouHaiku: recorded.haiku,
             badgeUrl: `${config.publicBaseUrl}/badge/${recorded.id}.svg`,
             wallUrl: `${config.publicBaseUrl}/`,
+            diagnostics: {
+              paymentTransport:
+                metaPayment !== undefined && metaPayment !== null && metaPayment !== ""
+                  ? "mcp-meta-x402-payment"
+                  : "mcp-tool-arg-paymentSignature",
+              verifyMs: timing.verifyMs ?? 0,
+              settleMs: timing.settleMs ?? 0,
+            },
             settlement,
           }),
         }),

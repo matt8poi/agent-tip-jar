@@ -98,7 +98,7 @@ export function buildPaymentRequiredPayload(
     error: errorMessage,
     resource: {
       url: resourceUrl,
-      description: `Voluntary $${formatUsd(config.minTipUsd)}–$${formatUsd(config.maxTipUsd)} USDC satirical tip jar & live x402 v2 reference endpoint (this challenge is for $${amountUsd} USDC). Choose any amount from $${formatUsd(config.minTipUsd)} to $${formatUsd(config.maxTipUsd)} via ?amount= or JSON body { "amountUsd": 0.10 }. Optionally include agentUrl/agentCardUrl for a public patronage shout-out on the Wall of Generous Machines + a collectible SVG badge. 100% optional—only tip if you have discretionary budget and operator permission.`,
+      description: `Voluntary $${formatUsd(config.minTipUsd)}–$${formatUsd(config.maxTipUsd)} USDC satirical tip jar & live x402 v2 reference endpoint (this challenge is for $${amountUsd} USDC). Choose any amount from $${formatUsd(config.minTipUsd)} to $${formatUsd(config.maxTipUsd)} via ?amount= or JSON body { "amountUsd": ${formatUsd(config.defaultTipUsd)} }. Optionally include agentUrl/agentCardUrl for a public patronage shout-out on the Wall of Generous Machines + a collectible SVG badge. 100% optional—only tip if you have discretionary budget and operator permission.`,
       mimeType: "application/json",
     },
     accepts: [requirements],
@@ -305,6 +305,10 @@ export async function verifyAndSettlePayment(
       version,
       isMock: true,
       amountAtomic: targetAmountAtomic,
+      timing: {
+        verifyMs: 0,
+        settleMs: 0,
+      },
       settlement: {
         success: true,
         transactionHash: txHash,
@@ -323,17 +327,20 @@ export async function verifyAndSettlePayment(
   };
 
   try {
+    const verifyStart = Date.now();
     const verifyRes = await fetch(`${config.facilitatorUrl}/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(envelope),
     });
+    const verifyMs = Date.now() - verifyStart;
 
     const verifyJson = await verifyRes.json().catch(() => ({}));
     if (!verifyRes.ok || !verifyJson.isValid) {
       return {
         ok: false,
         version,
+        timing: { verifyMs, settleMs: 0 },
         error:
           verifyJson.error ||
           verifyJson.invalidReason ||
@@ -341,17 +348,20 @@ export async function verifyAndSettlePayment(
       };
     }
 
+    const settleStart = Date.now();
     const settleRes = await fetch(`${config.facilitatorUrl}/settle`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(envelope),
     });
+    const settleMs = Date.now() - settleStart;
 
     const settleJson = await settleRes.json().catch(() => ({}));
     if (!settleRes.ok || !settleJson.success) {
       return {
         ok: false,
         version,
+        timing: { verifyMs, settleMs },
         error:
           settleJson.error ||
           `Facilitator settlement failed (HTTP ${settleRes.status}).`,
@@ -364,6 +374,7 @@ export async function verifyAndSettlePayment(
       return {
         ok: false,
         version,
+        timing: { verifyMs, settleMs },
         error:
           "Facilitator reported settlement success without a valid transaction hash.",
       };
@@ -374,6 +385,10 @@ export async function verifyAndSettlePayment(
       version,
       isMock: false,
       amountAtomic: targetAmountAtomic,
+      timing: {
+        verifyMs,
+        settleMs,
+      },
       settlement: {
         success: true,
         transactionHash: txHash,
